@@ -223,12 +223,8 @@ TEST_F(ValidKeysFetcherWithCacheTest,
        RunStillSucceedIfEmptyKeyFetchingResponse) {
   ExpectOtelSidKeyFetchingRequestMetricPush(1, KeyFetchingType::kPrefetch);
   ExpectOtelSidKeyFetchingLatencyMetricPush(1, KeyFetchingType::kPrefetch);
-  // TODO(b/546721904): SID key fetcher should report
-  // kGenericError/SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED when empty response is
-  // returned. Enable this metric check after revisiting FetchKeysInTimeRange
-  // logic.
-  // ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
-  //                                         KeyFetchingErrorType::kGenericError);
+  ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
+                                          KeyFetchingErrorType::kGenericError);
   ExpectOtelKeysetFetchingRequestMetricPush(1, KeyFetchingType::kPrefetch);
 
   GetKeysetMetadataResponse keyset_metadata_response;
@@ -252,14 +248,10 @@ TEST_F(ValidKeysFetcherWithCacheTest, GetValidKeysFailedWithEmptyResponse) {
   ExpectOtelSidKeyFetchingRequestMetricPush(1, KeyFetchingType::kOnDemand);
   ExpectOtelSidKeyFetchingLatencyMetricPush(1, KeyFetchingType::kOnDemand);
   ExpectOtelSidKeyFetchingErrorMetricPush(0);
-  // TODO(b/546721904): SID key fetcher should report
-  // kGenericError/SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED when empty response is
-  // returned. Enable this metric check after revisiting FetchKeysInTimeRange
-  // logic.
-  // ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
-  //                                         KeyFetchingErrorType::kGenericError);
-  // ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kOnDemand,
-  //                                         KeyFetchingErrorType::kGenericError);
+  ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
+                                          KeyFetchingErrorType::kGenericError);
+  ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kOnDemand,
+                                          KeyFetchingErrorType::kGenericError);
   ExpectOtelKeysetFetchingRequestMetricPush(1, KeyFetchingType::kPrefetch);
 
   GetKeysetMetadataResponse keyset_metadata_response;
@@ -1568,12 +1560,8 @@ TEST_F(ValidKeysFetcherWithCacheTest,
   ExpectOtelSidKeyFetchingLatencyMetricPush(1, KeyFetchingType::kOnDemand);
   ExpectOtelSidKeyCacheStatusMetricPush(-1, KeyCacheStatus::kValidKeyCacheHit);
   ExpectOtelSidKeyCacheStatusMetricPush(-1, KeyCacheStatus::kValidKeyCacheMiss);
-  // TODO(b/546721904): SID key fetcher should report
-  // kGenericError/SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED when empty response is
-  // returned. Enable this metric check after revisiting FetchKeysInTimeRange
-  // logic.
-  // ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
-  //                                         KeyFetchingErrorType::kGenericError);
+  ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
+                                          KeyFetchingErrorType::kGenericError);
   ExpectOtelKeysetFetchingRequestMetricPush(1, KeyFetchingType::kPrefetch);
 
   GetKeysetMetadataResponse keyset_metadata_response;
@@ -1647,12 +1635,8 @@ TEST_F(ValidKeysFetcherWithCacheTest, GetValidKeysOnDemandKeysFetchingFailed) {
   ExpectOtelSidKeyFetchingLatencyMetricPush(-1, KeyFetchingType::kOnDemand);
   ExpectOtelSidKeyCacheStatusMetricPush(0, KeyCacheStatus::kValidKeyCacheHit);
   ExpectOtelSidKeyCacheStatusMetricPush(-1, KeyCacheStatus::kValidKeyCacheMiss);
-  // TODO(b/546721904): SID key fetcher should report
-  // kGenericError/SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED when empty response is
-  // returned. Enable this metric check after revisiting FetchKeysInTimeRange
-  // logic.
-  // ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
-  //                                         KeyFetchingErrorType::kGenericError);
+  ExpectOtelSidKeyFetchingErrorMetricPush(1, KeyFetchingType::kPrefetch,
+                                          KeyFetchingErrorType::kGenericError);
   ExpectOtelSidKeyFetchingErrorMetricPush(-1, KeyFetchingType::kOnDemand,
                                           KeyFetchingErrorType::kGenericError);
   ExpectOtelKeysetFetchingRequestMetricPush(1, KeyFetchingType::kPrefetch);

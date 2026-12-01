@@ -6,10 +6,10 @@ CMRT (Common Multi-cloud RunTime) provides facilities to deploy and operate appl
 
 # Building
 
-This repo uses **Bazel 7.7.1** for building all components. By default, it uses a **hermetic LLVM 19.1.0** compiler for C++ (targeting C++17) and **hermetic JDK 21** for Java.
+This repo uses **Bazel 8.8.2** for building all components. By default, it uses a **hermetic LLVM 19.1.7** compiler for C++ (targeting C++17) and **hermetic JDK 21** for Java.
 
 > [!NOTE]
-> Bazel hermetic toolchains for C++ (LLVM 19.1.0) requires `libxml2`.
+> Bazel hermetic toolchains for C++ (LLVM 19.1.7) requires `libxml2`.
 >
 > ```bash
 > sudo apt-get install libxml2

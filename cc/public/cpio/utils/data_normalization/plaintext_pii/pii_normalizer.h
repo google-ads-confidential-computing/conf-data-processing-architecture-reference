@@ -49,8 +49,38 @@ core::ExecutionResultOr<std::string> NormalizePhoneNumber(
     const std::string& phone_number,
     const std::optional<std::string>& country_code);
 
-// Normalize a person's name by lowercasing every characters.
-// NOTE: This only reliably supports ASCII strings. UTF-8 support is WIP.
+// Options for NormalizeName.
+struct NormalizeNameOptions {
+  // If true, strips leading common title prefixes ("mr. ", "mrs. ", "ms. ",
+  // "dr. ") after lowercasing (and before special-character removal).
+  bool should_strip_common_prefixes = false;
+  // If true, removes spaces, digits, and ASCII punctuation matching Tagging's
+  // REGEX_NUMBER_OR_SYMBOL pattern, except '-' which is preserved for
+  // hyphenated names.
+  bool remove_numbers_and_special_chars = false;
+  // If true, performs Unicode name lowercasing using ICU4C:
+  // 1. Validates UTF-8 (falling back to legacy ASCII normalization if invalid).
+  // 2. Trims leading/trailing Unicode White_Space and BOM (U+FEFF).
+  // 3. Applies root-locale Unicode default lowercasing (incl. Final_Sigma).
+  // 4. Strips leading common title prefixes if `should_strip_common_prefixes`.
+  // 5. Removes spaces, digits, and ASCII symbols (preserving '-') if
+  //    `remove_numbers_and_special_chars`.
+  // 6. Re-trims outer Unicode whitespace and BOM, falling back to the original
+  //    input string if the normalized result is empty.
+  // Otherwise, performs legacy ASCII-only lowercasing and ASCII whitespace
+  // trimming. Defaults to true.
+  bool enable_unicode_lower_casing = true;
+};
+
+// Normalize a person's name according to `options`, applying ICU Unicode
+// default lowercasing and outer Unicode whitespace/BOM trimming by default,
+// and optionally stripping common title prefixes and/or removing numbers and
+// special characters (preserving '-').
+core::ExecutionResultOr<std::string> NormalizeName(
+    const std::string& name, const NormalizeNameOptions& options = {});
+
+// Convenience overload preserving positional arguments (uses default
+// NormalizeNameOptions for remaining fields, including Unicode lowercasing).
 core::ExecutionResultOr<std::string> NormalizeName(
     const std::string& name, bool should_strip_common_prefixes,
     bool remove_numbers_and_special_chars = false);
@@ -101,5 +131,18 @@ struct NormalizeZipCodeOptions {
 //   `truncate_us_zip_code` is true, truncates to the first 5 characters.
 core::ExecutionResultOr<std::string> NormalizeZipCode(
     const std::string& zip_code, const NormalizeZipCodeOptions& options = {});
+
+// Normalizes a street address by:
+// 1. Removing digits and ASCII punctuation matching Tagging's
+//    REGEX_NUMBER_OR_SYMBOL pattern (38 single-byte ASCII characters: '0'-'9'
+//    and "`~!@#$%^&*()_-+=:;<>,.?|/\\[]").
+// 2. If valid UTF-8, trimming leading/trailing Unicode White_Space and BOM
+//    (U+FEFF) and applying root-locale ICU Unicode default lowercasing
+//    (including Final_Sigma).
+// 3. Otherwise (invalid UTF-8), falling back to ASCII-only lowercasing and
+//    leading/trailing ASCII whitespace trimming.
+// Returns the normalized street address, or an empty string if no characters
+// remain.
+std::string NormalizeStreetAddress(const std::string& street_address);
 
 }  // namespace google::scp::cpio

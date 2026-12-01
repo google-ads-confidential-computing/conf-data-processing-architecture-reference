@@ -55,6 +55,7 @@ using google::scp::core::common::TimeProvider;
 using google::scp::core::errors::SC_CPIO_ENTITY_NOT_FOUND;
 using google::scp::core::errors::SC_CPIO_INVALID_ARGUMENT;
 using google::scp::core::errors::SC_CPIO_KEY_COUNT_MISMATCH;
+using google::scp::core::errors::SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED;
 using google::scp::core::errors::SC_CPIO_KEY_NOT_FOUND;
 using google::scp::cpio::KeyFetchingType;
 using std::mt19937;
@@ -398,6 +399,12 @@ CoordinatorKeyFetcherWithCacheBase<LookupKeyT>::FetchKeysInTimeRange(
               "Fetching with ListActiveKeys failed for keyset %s.",
               keyset_name.c_str());
     return response_or.result();
+  }
+  if ((key_fetching_type != KeyFetchingType::kIncrementalPrefetch) &&
+      response_or->private_keys().empty()) {
+    PushKeyFetchingErrorMetric(
+        metric_client_, key_type_, key_fetching_type, keyset_name,
+        MapToKeyFetchingErrorString(SC_CPIO_KEY_FETCHER_NO_KEY_FETCHED));
   }
   return ExtractKeys(response_or->private_keys());
 }

@@ -20,6 +20,7 @@
 #include <aws/kms/KMSErrors.h>
 
 #include "core/test/utils/scp_test_base.h"
+#include "cpio/client_providers/kms_client_provider/src/aws/nontee_error_codes.h"
 #include "cpio/common/src/aws/error_codes.h"
 #include "public/core/interface/execution_result.h"
 #include "public/core/test/interface/execution_result_matchers.h"
@@ -32,6 +33,11 @@ using google::scp::core::SuccessExecutionResult;
 using google::scp::core::errors::SC_AWS_INTERNAL_SERVICE_ERROR;
 using google::scp::core::errors::SC_AWS_INVALID_CREDENTIALS;
 using google::scp::core::errors::SC_AWS_INVALID_REQUEST;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_AWS_REQUEST_LIMIT_REACHED;
 using google::scp::core::errors::SC_AWS_SERVICE_UNAVAILABLE;
 using google::scp::core::errors::SC_AWS_VALIDATION_FAILED;
@@ -94,5 +100,46 @@ INSTANTIATE_TEST_SUITE_P(
                       FailureExecutionResult(SC_AWS_INVALID_REQUEST)),
            make_tuple(KMSErrors::KEY_UNAVAILABLE,
                       FailureExecutionResult(SC_AWS_SERVICE_UNAVAILABLE))));
+
+class WrappedKeyKMSErrorConverterTest : public KMSErrorConverterTest {};
+
+TEST_P(WrappedKeyKMSErrorConverterTest, WrappedKeyKMSErrorConverter) {
+  AWSError<KMSErrors> error(GetKMSError(), false);
+  EXPECT_THAT(AwsKmsClientUtils::ConvertWrappedKeyKmsError(error),
+              ResultIs(GetExpectedFailureExecutionResult()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    WrappedKeyKMSErrorConverterTest, WrappedKeyKMSErrorConverterTest,
+    Values(make_tuple(KMSErrors::ACCESS_DENIED,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED)),
+           make_tuple(KMSErrors::NOT_FOUND,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK)),
+           make_tuple(KMSErrors::DISABLED,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK)),
+           make_tuple(KMSErrors::K_M_S_INVALID_STATE,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK)),
+           make_tuple(KMSErrors::INVALID_ARN,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK)),
+           make_tuple(KMSErrors::INVALID_CIPHERTEXT,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR)),
+           make_tuple(KMSErrors::INCORRECT_KEY,
+                      FailureExecutionResult(
+                          SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR)),
+           // Other errors are converted as in ConvertKmsError.
+           make_tuple(KMSErrors::INVALID_CLIENT_TOKEN_ID,
+                      FailureExecutionResult(SC_AWS_INVALID_CREDENTIALS)),
+           make_tuple(KMSErrors::THROTTLING,
+                      FailureExecutionResult(SC_AWS_REQUEST_LIMIT_REACHED)),
+           make_tuple(KMSErrors::SERVICE_UNAVAILABLE,
+                      FailureExecutionResult(SC_AWS_SERVICE_UNAVAILABLE)),
+           make_tuple(KMSErrors::INTERNAL_FAILURE,
+                      FailureExecutionResult(SC_AWS_INTERNAL_SERVICE_ERROR))));
 
 }  // namespace google::scp::cpio::client_providers::test

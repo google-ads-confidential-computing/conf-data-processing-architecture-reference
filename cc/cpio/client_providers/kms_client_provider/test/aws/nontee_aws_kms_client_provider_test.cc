@@ -63,14 +63,26 @@ using google::scp::core::test::ResultIs;
 using google::scp::core::utils::Base64Decode;
 
 using google::scp::core::SuccessExecutionResult;
+using google::scp::core::errors::SC_AWS_INTERNAL_SERVICE_ERROR;
+using google::scp::core::errors::SC_AWS_INVALID_CREDENTIALS;
+using google::scp::core::errors::SC_AWS_INVALID_REQUEST;
 using google::scp::core::errors::
     SC_AWS_KMS_CLIENT_PROVIDER_ASSUME_ROLE_NOT_FOUND;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_AUDIENCE_NOT_FOUND;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED;
 using google::scp::core::errors::
     SC_AWS_KMS_CLIENT_PROVIDER_CIPHER_TEXT_NOT_FOUND;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_MISSING_COMPONENT;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_REGION_NOT_FOUND;
+using google::scp::core::errors::SC_AWS_REQUEST_LIMIT_REACHED;
+using google::scp::core::errors::SC_AWS_SERVICE_UNAVAILABLE;
+using google::scp::core::errors::SC_AWS_VALIDATION_FAILED;
 using google::scp::core::test::WaitUntil;
 using google::scp::cpio::client_providers::mock::MockKMSClient;
 using google::scp::cpio::client_providers::mock::
@@ -592,5 +604,160 @@ TEST_F(TeeAwsKmsClientProviderTest,
   // GetKmsClient should be called twice (once for access_key_id_0, once for
   // access_key_id_1).
   EXPECT_EQ(client_->get_kms_client_call_count_.load(), 2);
+}
+
+class NonteeAwsKmsClientProviderGranularErrorTest
+    : public TeeAwsKmsClientProviderTest {
+ protected:
+  void SetUp() override {
+    TeeAwsKmsClientProviderTest::SetUp();
+    UseGranularErrorCodes(true);
+  }
+
+  void UseGranularErrorCodes(bool enable) {
+    if (client_started_) {
+      EXPECT_SUCCESS(client_->Stop());
+    }
+    auto options = make_shared<KmsClientOptions>();
+    options->enable_granular_wrapped_key_error_codes = enable;
+    client_ = make_unique<MockNonteeAwsKmsClientProviderWithOverrides>(
+        mock_credentials_provider_, mock_kms_client_, mock_io_async_executor_,
+        mock_cpu_async_executor_, options);
+    EXPECT_SUCCESS(client_->Init());
+    EXPECT_SUCCESS(client_->Run());
+    client_started_ = true;
+  }
+
+  bool client_started_ = false;
+
+  shared_ptr<DecryptRequest> CreateDecryptRequest() {
+    auto request = make_shared<DecryptRequest>();
+    request->set_kms_region(kRegion);
+    request->set_account_identity(kAssumeRoleArn);
+    request->set_key_resource_name(kKeyArn);
+    request->set_ciphertext(kCiphertext);
+    return request;
+  }
+
+  void ExpectGetRoleCredentialsFailure(core::StatusCode status_code) {
+    EXPECT_CALL(*mock_credentials_provider_, GetRoleCredentials)
+        .WillOnce([=](auto& context) {
+          context.result = FailureExecutionResult(status_code);
+          context.Finish();
+        });
+  }
+
+  void SetKmsDecryptError(KMSErrors kms_error) {
+    AWSError<KMSErrors> error(kms_error, false);
+    mock_kms_client_->decrypt_outcome_mock = DecryptOutcome(error);
+  }
+
+  void ExpectDecryptFailure(const shared_ptr<DecryptRequest>& request,
+                            core::StatusCode expected_status_code) {
+    atomic<bool> condition = false;
+    AsyncContext<DecryptRequest, DecryptResponse> context(
+        request, [&](AsyncContext<DecryptRequest, DecryptResponse>& context) {
+          EXPECT_THAT(context.result,
+                      ResultIs(FailureExecutionResult(expected_status_code)));
+          condition = true;
+        });
+    client_->Decrypt(context);
+    WaitUntil([&]() { return condition.load(); });
+  }
+};
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, MissingCipherText) {
+  auto request = CreateDecryptRequest();
+  request->clear_ciphertext();
+
+  ExpectDecryptFailure(request,
+                       SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, MissingKeyArn) {
+  auto request = CreateDecryptRequest();
+  request->clear_key_resource_name();
+
+  ExpectDecryptFailure(request, SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, MissingAssumeRoleArn) {
+  auto request = CreateDecryptRequest();
+  request->clear_account_identity();
+
+  ExpectDecryptFailure(request, SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, FailedToAssumeRole) {
+  for (auto status_code : {SC_AWS_VALIDATION_FAILED, SC_AWS_INVALID_REQUEST,
+                           SC_AWS_INVALID_CREDENTIALS}) {
+    ExpectGetRoleCredentialsFailure(status_code);
+
+    ExpectDecryptFailure(CreateDecryptRequest(),
+                         SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED);
+  }
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest,
+       OtherRoleCredentialsFailuresAreUnchanged) {
+  for (auto status_code :
+       {SC_AWS_REQUEST_LIMIT_REACHED, SC_AWS_SERVICE_UNAVAILABLE,
+        SC_AWS_INTERNAL_SERVICE_ERROR}) {
+    ExpectGetRoleCredentialsFailure(status_code);
+
+    ExpectDecryptFailure(CreateDecryptRequest(), status_code);
+  }
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, FailedToDecodeCiphertext) {
+  ExpectCallGetRoleCredentials();
+  auto request = CreateDecryptRequest();
+  request->set_ciphertext("abc");
+
+  ExpectDecryptFailure(request,
+                       SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, KmsAccessDenied) {
+  ExpectCallGetRoleCredentials();
+  SetKmsDecryptError(KMSErrors::ACCESS_DENIED);
+
+  ExpectDecryptFailure(CreateDecryptRequest(),
+                       SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, KmsKeyNotFound) {
+  ExpectCallGetRoleCredentials();
+  SetKmsDecryptError(KMSErrors::NOT_FOUND);
+
+  ExpectDecryptFailure(CreateDecryptRequest(),
+                       SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, KmsInvalidCiphertext) {
+  ExpectCallGetRoleCredentials();
+  SetKmsDecryptError(KMSErrors::INVALID_CIPHERTEXT);
+
+  ExpectDecryptFailure(CreateDecryptRequest(),
+                       SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest, KmsThrottlingIsUnchanged) {
+  ExpectCallGetRoleCredentials();
+  SetKmsDecryptError(KMSErrors::THROTTLING);
+
+  ExpectDecryptFailure(CreateDecryptRequest(), SC_AWS_REQUEST_LIMIT_REACHED);
+}
+
+TEST_F(NonteeAwsKmsClientProviderGranularErrorTest,
+       ErrorsAreUnchangedWhenDisabled) {
+  UseGranularErrorCodes(false);
+
+  ExpectGetRoleCredentialsFailure(SC_AWS_INVALID_CREDENTIALS);
+  ExpectDecryptFailure(CreateDecryptRequest(), SC_AWS_INVALID_CREDENTIALS);
+
+  ExpectCallGetRoleCredentials();
+  SetKmsDecryptError(KMSErrors::ACCESS_DENIED);
+  ExpectDecryptFailure(CreateDecryptRequest(), SC_AWS_INVALID_CREDENTIALS);
 }
 }  // namespace google::scp::cpio::client_providers::test

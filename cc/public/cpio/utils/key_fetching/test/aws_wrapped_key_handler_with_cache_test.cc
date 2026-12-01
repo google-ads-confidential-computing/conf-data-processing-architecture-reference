@@ -42,9 +42,13 @@ using google::scp::core::AsyncExecutor;
 using google::scp::core::AsyncExecutorInterface;
 using google::scp::core::ExecutionResultOr;
 using google::scp::core::FailureExecutionResult;
+using google::scp::core::errors::SC_CPIO_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_CPIO_FEDERATED_AUTH_FAILED;
 using google::scp::core::errors::SC_CPIO_INTERNAL_ERROR;
 using google::scp::core::errors::SC_CPIO_INVALID_ARGUMENT;
 using google::scp::core::errors::SC_CPIO_INVALID_CREDENTIALS;
+using google::scp::core::errors::SC_CPIO_INVALID_KEK;
+using google::scp::core::errors::SC_CPIO_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_CPIO_KEY_FETCHER_FETCHING_TIMEOUT;
 using google::scp::core::errors::SC_CPIO_KEY_NOT_FOUND;
 using google::scp::core::test::EqualsProto;
@@ -193,19 +197,19 @@ TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyFailsIfFieldsAreEmpty) {
   aws_wrapped_key_.clear_encrypted_dek();
   EXPECT_THAT(
       wrapped_key_handler_.GetKey(BuildCloudWrappedKey(aws_wrapped_key_)),
-      ResultIs(FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT)));
+      ResultIs(FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR)));
 
   aws_wrapped_key_.set_encrypted_dek(kEncryptedDek);
   aws_wrapped_key_.clear_kek_uri();
   EXPECT_THAT(
       wrapped_key_handler_.GetKey(BuildCloudWrappedKey(aws_wrapped_key_)),
-      ResultIs(FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT)));
+      ResultIs(FailureExecutionResult(SC_CPIO_INVALID_KEK)));
 
   aws_wrapped_key_.set_kek_uri(kAwsKmsResourceName);
   aws_wrapped_key_.clear_role_arn();
   EXPECT_THAT(
       wrapped_key_handler_.GetKey(BuildCloudWrappedKey(aws_wrapped_key_)),
-      ResultIs(FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT)));
+      ResultIs(FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED)));
 }
 
 TEST_F(AwsWrappedKeyHandlerWithCacheTest,
@@ -224,7 +228,7 @@ TEST_F(AwsWrappedKeyHandlerWithCacheTest,
   auto result =
       wrapped_key_handler_.GetKey(BuildCloudWrappedKey(aws_wrapped_key_));
   EXPECT_THAT(result,
-              ResultIs(FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT)));
+              ResultIs(FailureExecutionResult(SC_CPIO_INVALID_KEK)));
 }
 
 TEST_F(AwsWrappedKeyHandlerWithCacheTest,
@@ -490,6 +494,98 @@ TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyFailedWithInvalidCredentials) {
   // The key cached as `SC_CPIO_INVALID_CREDENTIALS` in invalid_key_cache.
   EXPECT_THAT(wrapped_key_handler_.GetKey(aws_wrapped_key),
               ResultIs(FailureExecutionResult(SC_CPIO_INVALID_CREDENTIALS)));
+}
+
+TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyCachesFailure_SC_CPIO_DEK_DECRYPTION_ERROR) {
+  ExpectOtelEncryptionKeyFetchingRequestMetricPush(1);
+  ExpectOtelEncryptionKeyFetchingLatencyMetricPush(1);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kValidKeyCacheMiss);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kInvalidKeyCacheHit);
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingErrorType::kInvalidKeyId);
+
+  EXPECT_CALL(mock_kms_client_, DecryptSync)
+      .WillOnce(Return(FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR)));
+
+  auto cloud_wrapped_key = BuildCloudWrappedKey(aws_wrapped_key_);
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR)));
+
+  // The failure is served from the failure cache with the same error code
+  // and KMS is not called again.
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR)));
+}
+
+TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyCachesFailure_SC_CPIO_INVALID_KEK) {
+  ExpectOtelEncryptionKeyFetchingRequestMetricPush(1);
+  ExpectOtelEncryptionKeyFetchingLatencyMetricPush(1);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kValidKeyCacheMiss);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kInvalidKeyCacheHit);
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingErrorType::kInvalidKeyId);
+
+  EXPECT_CALL(mock_kms_client_, DecryptSync)
+      .WillOnce(Return(FailureExecutionResult(SC_CPIO_INVALID_KEK)));
+
+  auto cloud_wrapped_key = BuildCloudWrappedKey(aws_wrapped_key_);
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_INVALID_KEK)));
+
+  // The failure is served from the failure cache with the same error code
+  // and KMS is not called again.
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_INVALID_KEK)));
+}
+
+TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyCachesFailure_SC_CPIO_FEDERATED_AUTH_FAILED) {
+  ExpectOtelEncryptionKeyFetchingRequestMetricPush(1);
+  ExpectOtelEncryptionKeyFetchingLatencyMetricPush(1);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kValidKeyCacheMiss);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kInvalidKeyCacheHit);
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingErrorType::kCustomerKeyPermissionDenied);
+
+  EXPECT_CALL(mock_kms_client_, DecryptSync)
+      .WillOnce(Return(FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED)));
+
+  auto cloud_wrapped_key = BuildCloudWrappedKey(aws_wrapped_key_);
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED)));
+
+  // The failure is served from the failure cache with the same error code
+  // and KMS is not called again.
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED)));
+}
+
+TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyCachesFailure_SC_CPIO_KEK_PERMISSION_DENIED) {
+  ExpectOtelEncryptionKeyFetchingRequestMetricPush(1);
+  ExpectOtelEncryptionKeyFetchingLatencyMetricPush(1);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kValidKeyCacheMiss);
+  ExpectOtelEncryptionKeyCacheStatusMetricPush(
+      1, KeyCacheStatus::kInvalidKeyCacheHit);
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingErrorType::kCustomerKeyPermissionDenied);
+
+  EXPECT_CALL(mock_kms_client_, DecryptSync)
+      .WillOnce(Return(FailureExecutionResult(SC_CPIO_KEK_PERMISSION_DENIED)));
+
+  auto cloud_wrapped_key = BuildCloudWrappedKey(aws_wrapped_key_);
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_KEK_PERMISSION_DENIED)));
+
+  // The failure is served from the failure cache with the same error code
+  // and KMS is not called again.
+  EXPECT_THAT(wrapped_key_handler_.GetKey(cloud_wrapped_key),
+              ResultIs(FailureExecutionResult(SC_CPIO_KEK_PERMISSION_DENIED)));
 }
 
 TEST_F(AwsWrappedKeyHandlerWithCacheTest, GetKeyFailedWithNonRetryableError) {

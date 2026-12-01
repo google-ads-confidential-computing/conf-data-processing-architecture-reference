@@ -92,6 +92,12 @@ struct CpioOptions {
   /// Http2 client read timeout in seconds.
   std::chrono::seconds http2_read_timeout_in_sec =
       std::chrono::seconds(core::kDefaultHttp2ReadTimeoutInSeconds);
+
+  /// If true, routes LibCpioProvider::GetHttpClient() to HttpClientV2 instead
+  /// of V1 HttpClient.
+  /// TODO(b/587030111): Remove this transitional rollout flag and retire V1
+  /// HttpClient once HttpClientV2 is fully rolled out.
+  bool enable_http2_client_connection_fix = false;
 };
 
 template <typename TResponse>

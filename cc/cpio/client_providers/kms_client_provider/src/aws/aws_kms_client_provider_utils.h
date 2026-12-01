@@ -38,5 +38,18 @@ class AwsKmsClientUtils {
    */
   static core::ExecutionResult ConvertKmsError(
       const Aws::Client::AWSError<Aws::KMS::KMSErrors>& error) noexcept;
+
+  /**
+   * @brief Converts Kms errors from unwrapping a customer-managed wrapped key
+   * to ExecutionResult. Errors caused by the KEK, the encrypted DEK, or the
+   * permission on the KEK are converted to the granular wrapped key error
+   * codes. All other errors are converted as in ConvertKmsError.
+   *
+   * @param error Kms error.
+   * @return core::ExecutionResult The Kms error code converted to the
+   * execution result.
+   */
+  static core::ExecutionResult ConvertWrappedKeyKmsError(
+      const Aws::Client::AWSError<Aws::KMS::KMSErrors>& error) noexcept;
 };
 }  // namespace google::scp::cpio::client_providers

@@ -60,5 +60,15 @@ INSTANTIATE_TEST_SUITE_P(
         // Both invalid hashes -> unhashed
         AddressTestParam{"John", "Doe", UserDataFormat::kUnhashed}));
 
+TEST(CombinedAddressDetectorPaddedWebsafeBase64Test,
+     DetectsPaddedWebsafeBase64AsHashed) {
+  CombinedAddressDetector detector;
+  const std::string kPaddedWebsafeFirst = std::string(42, 'A') + "-=";
+  const std::string kPaddedWebsafeLast = std::string(42, 'B') + "_=";
+
+  EXPECT_EQ(detector.Detect(kPaddedWebsafeFirst, kPaddedWebsafeLast),
+            UserDataFormat::kHashed);
+}
+
 }  // namespace
 }  // namespace google::scp::cpio::test

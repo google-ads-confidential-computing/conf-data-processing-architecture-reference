@@ -54,15 +54,22 @@ using google::scp::core::FailureExecutionResult;
 using google::scp::core::SuccessExecutionResult;
 using google::scp::core::async_executor::aws::AwsAsyncExecutor;
 using google::scp::core::common::kZeroUuid;
+using google::scp::core::errors::SC_AWS_INVALID_CREDENTIALS;
+using google::scp::core::errors::SC_AWS_INVALID_REQUEST;
 using google::scp::core::errors::
     SC_AWS_KMS_CLIENT_PROVIDER_ASSUME_ROLE_NOT_FOUND;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_AUDIENCE_NOT_FOUND;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED;
 using google::scp::core::errors::
     SC_AWS_KMS_CLIENT_PROVIDER_CIPHER_TEXT_NOT_FOUND;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_DECRYPTION_FAILED;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_MISSING_COMPONENT;
 using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_REGION_NOT_FOUND;
+using google::scp::core::errors::SC_AWS_VALIDATION_FAILED;
 using google::scp::core::utils::Base64Decode;
 using google::scp::cpio::common::CreateClientConfiguration;
 using std::bind;
@@ -78,6 +85,15 @@ using std::placeholders::_4;
 namespace {
 /// Filename for logging errors
 constexpr char kNonteeAwsKmsClientProvider[] = "NonteeAwsKmsClientProvider";
+
+// Whether getting the role credentials failed because the role could not be
+// assumed, e.g. the role ARN is malformed or the role's trust policy rejected
+// the request.
+bool IsRoleAuthFailure(google::scp::core::StatusCode status_code) noexcept {
+  return status_code == SC_AWS_VALIDATION_FAILED ||
+         status_code == SC_AWS_INVALID_REQUEST ||
+         status_code == SC_AWS_INVALID_CREDENTIALS;
+}
 }  // namespace
 
 namespace google::scp::cpio::client_providers {
@@ -129,10 +145,13 @@ ExecutionResult NonteeAwsKmsClientProvider::Stop() noexcept {
 void NonteeAwsKmsClientProvider::Decrypt(
     AsyncContext<CmrtKmsProto::DecryptRequest, DecryptResponse>&
         decrypt_context) noexcept {
+  const bool granular_error_codes =
+      kms_client_options_->enable_granular_wrapped_key_error_codes;
   const auto& ciphertext = decrypt_context.request->ciphertext();
   if (ciphertext.empty()) {
     auto execution_result = FailureExecutionResult(
-        SC_AWS_KMS_CLIENT_PROVIDER_CIPHER_TEXT_NOT_FOUND);
+        granular_error_codes ? SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR
+                             : SC_AWS_KMS_CLIENT_PROVIDER_CIPHER_TEXT_NOT_FOUND);
     SCP_ERROR_CONTEXT(kNonteeAwsKmsClientProvider, decrypt_context,
                       execution_result,
                       "Failed to get cipher text from decryption request.");
@@ -143,8 +162,9 @@ void NonteeAwsKmsClientProvider::Decrypt(
 
   const auto& key_arn = decrypt_context.request->key_resource_name();
   if (key_arn.empty()) {
-    auto execution_result =
-        FailureExecutionResult(SC_AWS_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND);
+    auto execution_result = FailureExecutionResult(
+        granular_error_codes ? SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK
+                             : SC_AWS_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND);
     SCP_ERROR_CONTEXT(kNonteeAwsKmsClientProvider, decrypt_context,
                       execution_result,
                       "Failed to get Key Arn from decryption request.");
@@ -168,7 +188,8 @@ void NonteeAwsKmsClientProvider::Decrypt(
   const auto& account_identity = decrypt_context.request->account_identity();
   if (account_identity.empty()) {
     auto execution_result = FailureExecutionResult(
-        SC_AWS_KMS_CLIENT_PROVIDER_ASSUME_ROLE_NOT_FOUND);
+        granular_error_codes ? SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED
+                             : SC_AWS_KMS_CLIENT_PROVIDER_ASSUME_ROLE_NOT_FOUND);
     SCP_ERROR_CONTEXT(
         kNonteeAwsKmsClientProvider, decrypt_context, execution_result,
         "Failed to get Account Identity from decryption request.");
@@ -214,11 +235,18 @@ void NonteeAwsKmsClientProvider::GetSessionCredentialsCallbackToCreateKms(
         decrypt_context,
     AsyncContext<GetRoleCredentialsRequest, GetRoleCredentialsResponse>&
         get_session_credentials_context) noexcept {
+  const bool granular_error_codes =
+      kms_client_options_->enable_granular_wrapped_key_error_codes;
   auto execution_result = get_session_credentials_context.result;
   if (!execution_result.Successful()) {
     SCP_ERROR_CONTEXT(kNonteeAwsKmsClientProvider,
                       get_session_credentials_context, execution_result,
                       "Failed to get AWS Credentials.");
+    if (granular_error_codes &&
+        IsRoleAuthFailure(execution_result.status_code)) {
+      execution_result =
+          FailureExecutionResult(SC_AWS_KMS_CLIENT_PROVIDER_AWS_AUTH_FAILED);
+    }
     decrypt_context.result = execution_result;
     decrypt_context.Finish();
     return;
@@ -230,7 +258,11 @@ void NonteeAwsKmsClientProvider::GetSessionCredentialsCallbackToCreateKms(
     SCP_ERROR_CONTEXT(kNonteeAwsKmsClientProvider, decrypt_context,
                       decoded_ciphertext_or.result(),
                       "Failed to decode ciphertext.");
-    decrypt_context.result = decoded_ciphertext_or.result();
+    decrypt_context.result =
+        granular_error_codes
+            ? FailureExecutionResult(
+                  SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR)
+            : decoded_ciphertext_or.result();
     decrypt_context.Finish();
     return;
   }
@@ -274,7 +306,10 @@ void NonteeAwsKmsClientProvider::DecryptInternal(
   auto decrypt_outcome = kms_client->Decrypt(decrypt_request);
   if (!decrypt_outcome.IsSuccess()) {
     decrypt_context.result =
-        AwsKmsClientUtils::ConvertKmsError(decrypt_outcome.GetError());
+        kms_client_options_->enable_granular_wrapped_key_error_codes
+            ? AwsKmsClientUtils::ConvertWrappedKeyKmsError(
+                  decrypt_outcome.GetError())
+            : AwsKmsClientUtils::ConvertKmsError(decrypt_outcome.GetError());
 
     SCP_ERROR_CONTEXT(kNonteeAwsKmsClientProvider, decrypt_context,
                       decrypt_context.result,

@@ -54,5 +54,13 @@ INSTANTIATE_TEST_SUITE_P(
         PhoneTestParam{"123", UserDataFormat::kUnknown},
         PhoneTestParam{std::string(19, '1'), UserDataFormat::kUnknown}));
 
+TEST(PhoneNumberDetectorPaddedWebsafeBase64Test,
+     DetectsPaddedWebsafeBase64AsHashed) {
+  PhoneNumberDetector detector;
+  const std::string kPaddedWebsafeHash = std::string(42, 'A') + "_=";
+
+  EXPECT_EQ(detector.Detect(kPaddedWebsafeHash), UserDataFormat::kHashed);
+}
+
 }  // namespace
 }  // namespace google::scp::cpio::test

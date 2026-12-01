@@ -37,10 +37,14 @@ using google::scp::core::ExecutionResultOr;
 using google::scp::core::FailureExecutionResult;
 using google::scp::core::StatusCode;
 using google::scp::core::common::kZeroUuid;
+using google::scp::core::errors::SC_CPIO_DEK_DECRYPTION_ERROR;
 using google::scp::core::errors::SC_CPIO_ENTITY_NOT_FOUND;
+using google::scp::core::errors::SC_CPIO_FEDERATED_AUTH_FAILED;
 using google::scp::core::errors::SC_CPIO_INTERNAL_ERROR;
 using google::scp::core::errors::SC_CPIO_INVALID_ARGUMENT;
 using google::scp::core::errors::SC_CPIO_INVALID_CREDENTIALS;
+using google::scp::core::errors::SC_CPIO_INVALID_KEK;
+using google::scp::core::errors::SC_CPIO_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_CPIO_KEY_NOT_FOUND;
 using google::scp::core::errors::SC_CPIO_REQUEST_LIMIT_REACHED;
 using google::scp::core::errors::SC_PROTO_PARSING_FAILURE;
@@ -87,14 +91,25 @@ ExecutionResultOr<string> GcpWrappedKeyHandlerWithCache::GetKey(
     return result;
   }
   auto gcp_wrapped_key = wrapped_key.gcp_wrapped_key();
-  if (gcp_wrapped_key.encrypted_dek().empty() ||
-      gcp_wrapped_key.kek_uri().empty() ||
-      gcp_wrapped_key.wip_provider().empty()) {
-    auto result = FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT);
+  if (gcp_wrapped_key.encrypted_dek().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR);
     SCP_ERROR_EVERY_PERIOD(
         kLogPeriod, kGcpWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
-        result,
-        "GCP wrapped key is missing encrypted_dek, kek_uri, or wip_provider.");
+        result, "GCP wrapped key is missing encrypted_dek.");
+    return result;
+  }
+  if (gcp_wrapped_key.kek_uri().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_INVALID_KEK);
+    SCP_ERROR_EVERY_PERIOD(
+        kLogPeriod, kGcpWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
+        result, "GCP wrapped key is missing kek_uri.");
+    return result;
+  }
+  if (gcp_wrapped_key.wip_provider().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED);
+    SCP_ERROR_EVERY_PERIOD(
+        kLogPeriod, kGcpWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
+        result, "GCP wrapped key is missing wip_provider.");
     return result;
   }
   gcp_wrapped_key.set_kek_uri(
@@ -122,13 +137,17 @@ string GcpWrappedKeyHandlerWithCache::MapToWrappedKeyFetchingErrorString(
   if (error_result.status_code == SC_CPIO_REQUEST_LIMIT_REACHED) {
     return KeyFetchingErrorType::kCustomerQuotaExceeded;
   }
-  if (error_result.status_code == SC_CPIO_INVALID_CREDENTIALS) {
+  if (error_result.status_code == SC_CPIO_INVALID_CREDENTIALS ||
+      error_result.status_code == SC_CPIO_FEDERATED_AUTH_FAILED ||
+      error_result.status_code == SC_CPIO_KEK_PERMISSION_DENIED) {
     return KeyFetchingErrorType::kCustomerKeyPermissionDenied;
   }
   if (error_result.status_code == SC_CPIO_KEY_NOT_FOUND ||
       error_result.status_code == SC_CPIO_INTERNAL_ERROR ||
       error_result.status_code == SC_CPIO_INVALID_ARGUMENT ||
-      error_result.status_code == SC_CPIO_ENTITY_NOT_FOUND) {
+      error_result.status_code == SC_CPIO_ENTITY_NOT_FOUND ||
+      error_result.status_code == SC_CPIO_DEK_DECRYPTION_ERROR ||
+      error_result.status_code == SC_CPIO_INVALID_KEK) {
     return KeyFetchingErrorType::kInvalidKeyId;
   }
   return KeyFetchingErrorType::kGenericError;
@@ -140,7 +159,9 @@ bool GcpWrappedKeyHandlerWithCache::IsRetryableDecryptionError(
       kNonRetryableDecryptionErrors(
           {SC_CPIO_KEY_NOT_FOUND, SC_CPIO_ENTITY_NOT_FOUND,
            SC_CPIO_INVALID_ARGUMENT, SC_PROTO_PARSING_FAILURE,
-           SC_CPIO_INTERNAL_ERROR, SC_CPIO_INVALID_CREDENTIALS});
+           SC_CPIO_INTERNAL_ERROR, SC_CPIO_INVALID_CREDENTIALS,
+           SC_CPIO_DEK_DECRYPTION_ERROR, SC_CPIO_INVALID_KEK,
+           SC_CPIO_FEDERATED_AUTH_FAILED, SC_CPIO_KEK_PERMISSION_DENIED});
   return !kNonRetryableDecryptionErrors->contains(error_code);
 }
 

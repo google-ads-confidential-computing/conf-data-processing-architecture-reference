@@ -57,6 +57,7 @@ cc_test(
     srcs = ["lib_cpio_provider_test.cc"],
     deps = [
         "//cc:cc_base_include_dir",
+        "//cc/core/http2_client/src:http2_client_lib",
         "//cc/core/test/utils:utils_lib",
         "//cc/cpio/client_providers/global_cpio/mock:global_cpio_mock",
         "//cc/public/core/test/interface:execution_result_matchers",

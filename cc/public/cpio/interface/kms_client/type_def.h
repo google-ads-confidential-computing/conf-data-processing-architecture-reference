@@ -43,6 +43,12 @@ struct KmsClientOptions {
 
   // Flag to enable/disable pushing metrics for GCP KMS.
   bool enable_gcp_kms_metrics = false;
+
+  // Returns the granular wrapped key error codes (SC_CPIO_DEK_DECRYPTION_ERROR,
+  // SC_CPIO_INVALID_KEK, SC_CPIO_FEDERATED_AUTH_FAILED and
+  // SC_CPIO_KEK_PERMISSION_DENIED) for decryption failures. Enable this only
+  // for clients that unwrap customer-managed wrapped keys.
+  bool enable_granular_wrapped_key_error_codes = false;
 };
 }  // namespace google::scp::cpio
 

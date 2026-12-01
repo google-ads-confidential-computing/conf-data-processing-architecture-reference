@@ -48,7 +48,8 @@ bool IsValidHex(const std::string& str) noexcept {
 bool IsValidHash(const std::string& str) noexcept {
   if (HasBase64Sha256Length(str)) {
     if (str.length() == 44) {
-      return IsValidBase64(str);
+      return IsValidBase64(str) ||
+             (str.back() == '=' && IsValidWebsafeBase64(str));
     }
     std::string padded_str = str + "=";
     return IsValidWebsafeBase64(str) || IsValidBase64(padded_str);

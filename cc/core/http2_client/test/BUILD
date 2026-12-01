@@ -76,3 +76,63 @@ cc_test(
         "@com_google_googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "http2_client_v2_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = [
+        "http2_client_v2_test.cc",
+    ],
+    deps = [
+        "//cc:cc_base_include_dir",
+        "//cc/core/async_executor/mock:core_async_executor_mock",
+        "//cc/core/http2_client/src:http2_client_lib",
+        "//cc/core/interface:interface_lib",
+        "//cc/core/test/utils:utils_lib",
+        "//cc/public/core/test/interface:execution_result_matchers",
+        "@boost//:algorithm",
+        "@boost//:system",
+        "@com_github_nghttp2_nghttp2//:nghttp2",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "http2_connection_v2_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = [
+        "http2_connection_v2_test.cc",
+    ],
+    deps = [
+        "//cc:cc_base_include_dir",
+        "//cc/core/async_executor/mock:core_async_executor_mock",
+        "//cc/core/http2_client/src:http2_client_lib",
+        "//cc/core/interface:interface_lib",
+        "//cc/core/test/utils:utils_lib",
+        "//cc/public/core/test/interface:execution_result_matchers",
+        "@boost//:system",
+        "@com_github_nghttp2_nghttp2//:nghttp2",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "http2_connection_pool_v2_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = [
+        "http2_connection_pool_v2_test.cc",
+    ],
+    deps = [
+        "//cc:cc_base_include_dir",
+        "//cc/core/async_executor/mock:core_async_executor_mock",
+        "//cc/core/http2_client/src:http2_client_lib",
+        "//cc/core/interface:interface_lib",
+        "//cc/core/test/utils:utils_lib",
+        "//cc/public/core/test/interface:execution_result_matchers",
+        "@com_github_nghttp2_nghttp2//:nghttp2",
+        "@com_google_googletest//:gtest_main",
+    ],
+)

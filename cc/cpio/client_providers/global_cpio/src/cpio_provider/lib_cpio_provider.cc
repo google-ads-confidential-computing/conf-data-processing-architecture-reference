@@ -23,6 +23,7 @@
 #include "core/common/uuid/src/uuid.h"
 #include "core/curl_client/src/http1_curl_client.h"
 #include "core/http2_client/src/http2_client.h"
+#include "core/http2_client/src/http2_client_v2.h"
 #include "core/interface/async_executor_interface.h"
 #include "core/interface/http_client_interface.h"
 #include "core/interface/service_interface.h"
@@ -45,6 +46,7 @@ using google::scp::core::FailureExecutionResult;
 using google::scp::core::Http1CurlClient;
 using google::scp::core::HttpClient;
 using google::scp::core::HttpClientInterface;
+using google::scp::core::HttpClientV2;
 using google::scp::core::SuccessExecutionResult;
 using google::scp::core::common::kZeroUuid;
 using google::scp::core::errors::
@@ -172,8 +174,13 @@ ExecutionResult LibCpioProvider::GetHttpClient(
       default_options.retry_strategy_options,
       default_options.max_connections_per_host,
       cpio_options_->http2_read_timeout_in_sec.count());
-  http2_client_ =
-      make_shared<HttpClient>(cpu_async_executor, http_client_options);
+  if (cpio_options_->enable_http2_client_connection_fix) {
+    http2_client_ =
+        make_shared<HttpClientV2>(cpu_async_executor, http_client_options);
+  } else {
+    http2_client_ =
+        make_shared<HttpClient>(cpu_async_executor, http_client_options);
+  }
   execution_result = http2_client_->Init();
   if (!execution_result.Successful()) {
     SCP_ERROR(kLibCpioProvider, kZeroUuid, execution_result,

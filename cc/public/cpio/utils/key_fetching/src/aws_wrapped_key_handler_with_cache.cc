@@ -42,10 +42,14 @@ using google::scp::core::FailureExecutionResult;
 using google::scp::core::StatusCode;
 using google::scp::core::common::kZeroUuid;
 using google::scp::core::errors::GetPublicErrorCode;
+using google::scp::core::errors::SC_CPIO_DEK_DECRYPTION_ERROR;
 using google::scp::core::errors::SC_CPIO_ENTITY_NOT_FOUND;
+using google::scp::core::errors::SC_CPIO_FEDERATED_AUTH_FAILED;
 using google::scp::core::errors::SC_CPIO_INTERNAL_ERROR;
 using google::scp::core::errors::SC_CPIO_INVALID_ARGUMENT;
 using google::scp::core::errors::SC_CPIO_INVALID_CREDENTIALS;
+using google::scp::core::errors::SC_CPIO_INVALID_KEK;
+using google::scp::core::errors::SC_CPIO_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_CPIO_KEY_NOT_FOUND;
 using google::scp::core::errors::SC_CPIO_REQUEST_LIMIT_REACHED;
 using google::scp::core::errors::SC_PROTO_PARSING_FAILURE;
@@ -93,13 +97,25 @@ ExecutionResultOr<string> AwsWrappedKeyHandlerWithCache::GetKey(
     return result;
   }
   auto aws_wrapped_key = wrapped_key.aws_wrapped_key();
-  if (aws_wrapped_key.encrypted_dek().empty() ||
-      aws_wrapped_key.kek_uri().empty() || aws_wrapped_key.role_arn().empty()) {
-    auto result = FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT);
+  if (aws_wrapped_key.encrypted_dek().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_DEK_DECRYPTION_ERROR);
     SCP_ERROR_EVERY_PERIOD(
         kLogPeriod, kAwsWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
-        result,
-        "AWS wrapped key is missing encrypted_dek, kek_uri, or role_arn.");
+        result, "AWS wrapped key is missing encrypted_dek.");
+    return result;
+  }
+  if (aws_wrapped_key.kek_uri().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_INVALID_KEK);
+    SCP_ERROR_EVERY_PERIOD(
+        kLogPeriod, kAwsWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
+        result, "AWS wrapped key is missing kek_uri.");
+    return result;
+  }
+  if (aws_wrapped_key.role_arn().empty()) {
+    auto result = FailureExecutionResult(SC_CPIO_FEDERATED_AUTH_FAILED);
+    SCP_ERROR_EVERY_PERIOD(
+        kLogPeriod, kAwsWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
+        result, "AWS wrapped key is missing role_arn.");
     return result;
   }
   aws_wrapped_key.set_kek_uri(
@@ -119,7 +135,7 @@ AwsWrappedKeyHandlerWithCache::CreateDecryptRequest(
       absl::StrSplit(decrypt_request.key_resource_name(), ":");
   // Region is in the 3rd index. Eg: `arn:aws:kms:<region>:<###>`
   if (resource_parts.size() <= 3) {
-    auto result = FailureExecutionResult(SC_CPIO_INVALID_ARGUMENT);
+    auto result = FailureExecutionResult(SC_CPIO_INVALID_KEK);
     SCP_ERROR_EVERY_PERIOD(
         kLogPeriod, kAwsWrappedKeyHandlerWithCacheComponentName, kZeroUuid,
         result, "AWS KEK URI format is invalid: %s",
@@ -152,13 +168,17 @@ string AwsWrappedKeyHandlerWithCache::MapToWrappedKeyFetchingErrorString(
   if (public_error_code == SC_CPIO_REQUEST_LIMIT_REACHED) {
     return KeyFetchingErrorType::kCustomerQuotaExceeded;
   }
-  if (public_error_code == SC_CPIO_INVALID_CREDENTIALS) {
+  if (public_error_code == SC_CPIO_INVALID_CREDENTIALS ||
+      public_error_code == SC_CPIO_FEDERATED_AUTH_FAILED ||
+      public_error_code == SC_CPIO_KEK_PERMISSION_DENIED) {
     return KeyFetchingErrorType::kCustomerKeyPermissionDenied;
   }
   if (public_error_code == SC_CPIO_KEY_NOT_FOUND ||
       public_error_code == SC_CPIO_INTERNAL_ERROR ||
       public_error_code == SC_CPIO_INVALID_ARGUMENT ||
-      public_error_code == SC_CPIO_ENTITY_NOT_FOUND) {
+      public_error_code == SC_CPIO_ENTITY_NOT_FOUND ||
+      public_error_code == SC_CPIO_DEK_DECRYPTION_ERROR ||
+      public_error_code == SC_CPIO_INVALID_KEK) {
     return KeyFetchingErrorType::kInvalidKeyId;
   }
   return KeyFetchingErrorType::kGenericError;
@@ -170,7 +190,9 @@ bool AwsWrappedKeyHandlerWithCache::IsRetryableDecryptionError(
       kNonRetryableDecryptionErrors(
           {SC_CPIO_KEY_NOT_FOUND, SC_CPIO_ENTITY_NOT_FOUND,
            SC_CPIO_INVALID_ARGUMENT, SC_PROTO_PARSING_FAILURE,
-           SC_CPIO_INTERNAL_ERROR, SC_CPIO_INVALID_CREDENTIALS});
+           SC_CPIO_INTERNAL_ERROR, SC_CPIO_INVALID_CREDENTIALS,
+           SC_CPIO_DEK_DECRYPTION_ERROR, SC_CPIO_INVALID_KEK,
+           SC_CPIO_FEDERATED_AUTH_FAILED, SC_CPIO_KEK_PERMISSION_DENIED});
   return !kNonRetryableDecryptionErrors->contains(error_code);
 }
 

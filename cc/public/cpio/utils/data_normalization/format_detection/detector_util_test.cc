@@ -56,6 +56,11 @@ INSTANTIATE_TEST_SUITE_P(ValidHashes, DetectorUtilTest,
                              HashTestParam{std::string(64, '0'), true},
                              // Regular Base64 (44 chars ending with =)
                              HashTestParam{std::string(43, 'A') + "=", true},
+                             // Web-safe Base64 (44 chars ending with =,
+                             // SHA-256 of "test1@example.com")
+                             HashTestParam{
+                                 "m0MWNr0WR2XWPFc8NGcIhGr09o_jcBp3o73X5-UWYlQ=",
+                                 true},
 
                              // Regular Base64 (43 chars, stripped padding =)
                              // Notice the '+' is not a valid char for a
@@ -66,16 +71,19 @@ INSTANTIATE_TEST_SUITE_P(ValidHashes, DetectorUtilTest,
                              HashTestParam{std::string(43, '-'), true},
                              HashTestParam{std::string(43, '_'), true}));
 
-INSTANTIATE_TEST_SUITE_P(InvalidHashes, DetectorUtilTest,
-                         testing::Values(
-                             // Wrong lengths
-                             HashTestParam{"", false},
-                             HashTestParam{std::string(42, 'A'), false},
-                             HashTestParam{std::string(45, 'A'), false},
-                             // Invalid charset for Hex
-                             HashTestParam{std::string(63, 'a') + "G", false},
-                             // Invalid charset for Regular Base64
-                             HashTestParam{std::string(43, 'A') + "-", false}));
+INSTANTIATE_TEST_SUITE_P(
+    InvalidHashes, DetectorUtilTest,
+    testing::Values(
+        // Wrong lengths
+        HashTestParam{"", false}, HashTestParam{std::string(42, 'A'), false},
+        HashTestParam{std::string(45, 'A'), false},
+        // Invalid charset for Hex
+        HashTestParam{std::string(63, 'a') + "G", false},
+        // Invalid charset for Regular Base64 / unpadded 44-char Web-safe
+        HashTestParam{std::string(43, 'A') + "-", false},
+        HashTestParam{std::string(43, 'A') + "_", false},
+        // Invalid charset for Base64 and Web-safe Base64
+        HashTestParam{std::string(42, 'A') + "!=", false}));
 
 }  // namespace
 }  // namespace google::scp::cpio::test

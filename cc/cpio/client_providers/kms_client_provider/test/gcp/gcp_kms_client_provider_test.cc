@@ -53,13 +53,21 @@ using google::scp::core::ExecutionResultOr;
 using google::scp::core::FailureExecutionResult;
 using google::scp::core::SuccessExecutionResult;
 using google::scp::core::errors::SC_DISPATCHER_EXHAUSTED_RETRIES;
+using google::scp::core::errors::SC_GCP_DEADLINE_EXCEEDED;
 using google::scp::core::errors::
     SC_GCP_KMS_CLIENT_PROVIDER_BASE64_DECODING_FAILED;
 using google::scp::core::errors::
     SC_GCP_KMS_CLIENT_PROVIDER_CIPHERTEXT_NOT_FOUND;
 using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_DECRYPTION_FAILED;
+using google::scp::core::errors::
+    SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK;
+using google::scp::core::errors::
+    SC_GCP_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND;
+using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_WIP_AUTH_FAILED;
 using google::scp::core::errors::SC_GCP_PERMISSION_DENIED;
+using google::scp::core::errors::SC_GCP_RESOURCE_EXHAUSTED;
 using google::scp::core::test::IsSuccessful;
 using google::scp::core::test::ResultIs;
 using google::scp::core::test::TestLoggingUtils;
@@ -603,5 +611,108 @@ TEST_F(GcpKmsClientProviderTest, ShouldPushMetricsIfEnabled) {
                  SC_GCP_KMS_CLIENT_PROVIDER_DECRYPTION_FAILED);
 
   EXPECT_SUCCESS(client->Stop());
+}
+
+class GcpKmsClientProviderGranularErrorTest : public GcpKmsClientProviderTest {
+ protected:
+  void SetUp() override {
+    GcpKmsClientProviderTest::SetUp();
+    auto options = make_shared<KmsClientOptions>();
+    options->enable_gcp_kms_client_retries = true;
+    options->enable_new_gcp_error_code_converter = true;
+    options->enable_granular_wrapped_key_error_codes = true;
+    granular_client_ = InitGcpKmsClientProvider(options);
+  }
+
+  void TearDown() override {
+    EXPECT_SUCCESS(granular_client_->Stop());
+    GcpKmsClientProviderTest::TearDown();
+  }
+
+  void ExpectDecryptFailure(const shared_ptr<DecryptRequest>& request,
+                            google::scp::core::StatusCode failure_code) {
+    atomic<bool> condition = false;
+    AsyncContext<DecryptRequest, DecryptResponse> context(
+        request, [&](AsyncContext<DecryptRequest, DecryptResponse>& context) {
+          EXPECT_THAT(context.result,
+                      ResultIs(FailureExecutionResult(failure_code)));
+          condition = true;
+        });
+    granular_client_->Decrypt(context);
+    WaitUntil([&]() { return condition.load(); }, seconds(10));
+  }
+
+  unique_ptr<GcpKmsClientProvider> granular_client_;
+};
+
+TEST_F(GcpKmsClientProviderGranularErrorTest, EmptyKeyArn) {
+  auto request = make_shared<DecryptRequest>();
+  request->set_ciphertext(kCiphertext);
+
+  ExpectDecryptFailure(request, SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK);
+}
+
+TEST_F(GcpKmsClientProviderGranularErrorTest, EmptyCiphertext) {
+  auto request = make_shared<DecryptRequest>();
+  request->set_key_resource_name(kKeyArn);
+
+  ExpectDecryptFailure(request,
+                       SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR);
+}
+
+TEST_F(GcpKmsClientProviderGranularErrorTest, FailedToDecode) {
+  auto request = make_shared<DecryptRequest>();
+  request->set_key_resource_name(kKeyArn);
+  request->set_ciphertext("abc");
+  request->set_gcp_wip_provider(kWipProvider);
+
+  ExpectDecryptFailure(request,
+                       SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR);
+}
+
+TEST_F(GcpKmsClientProviderGranularErrorTest, KmsDecryptFailures) {
+  const vector<std::pair<StatusCode, google::scp::core::StatusCode>>
+      test_cases = {
+          {StatusCode::kUnauthenticated,
+           SC_GCP_KMS_CLIENT_PROVIDER_WIP_AUTH_FAILED},
+          {StatusCode::kNotFound, SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK},
+          {StatusCode::kFailedPrecondition,
+           SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK},
+          {StatusCode::kPermissionDenied,
+           SC_GCP_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED},
+          {StatusCode::kInvalidArgument,
+           SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR},
+          // Other failures are converted as without the granular error codes.
+          {StatusCode::kResourceExhausted, SC_GCP_RESOURCE_EXHAUSTED},
+          {StatusCode::kDeadlineExceeded, SC_GCP_DEADLINE_EXCEEDED},
+      };
+  EXPECT_CALL(*mock_gcp_kms_factory_, CreateGcpKeyManagementServiceClient(
+                                          kWipProvider, kServiceAccount))
+      .Times(Exactly(test_cases.size()))
+      .WillRepeatedly(Return(mock_gcp_key_management_service_client_));
+
+  for (const auto& [cloud_status_code, expected_code] : test_cases) {
+    ExpectCallDecryptWithFailures(mock_gcp_key_management_service_client_,
+                                  /* failure_return_times */ 1,
+                                  cloud_status_code);
+
+    DecryptFailure(granular_client_.get(), kWipProvider, expected_code);
+
+    testing::Mock::VerifyAndClearExpectations(
+        mock_gcp_key_management_service_client_.get());
+  }
+}
+
+TEST_F(GcpKmsClientProviderGranularErrorTest, ShouldStillRetryRetriableCodes) {
+  auto failure_times = 2;
+  EXPECT_CALL(*mock_gcp_kms_factory_, CreateGcpKeyManagementServiceClient(
+                                          kWipProvider, kServiceAccount))
+      .Times(Exactly(failure_times + 1))
+      .WillRepeatedly(Return(mock_gcp_key_management_service_client_));
+  ExpectCallDecryptWithFailuresAndEventualSuccess(
+      mock_gcp_key_management_service_client_, failure_times,
+      StatusCode::kUnavailable);
+
+  DecryptSuccessfully(granular_client_.get(), kWipProvider);
 }
 }  // namespace google::scp::cpio::client_providers::test

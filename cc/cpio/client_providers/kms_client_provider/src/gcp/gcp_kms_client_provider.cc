@@ -17,6 +17,7 @@
 #include "gcp_kms_client_provider.h"
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -60,7 +61,13 @@ using google::scp::core::errors::
     SC_GCP_KMS_CLIENT_PROVIDER_CIPHERTEXT_NOT_FOUND;
 using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_CLOUD_UNAVAILABLE;
 using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_DECRYPTION_FAILED;
+using google::scp::core::errors::
+    SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK;
+using google::scp::core::errors::
+    SC_GCP_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND;
+using google::scp::core::errors::SC_GCP_KMS_CLIENT_PROVIDER_WIP_AUTH_FAILED;
 using google::scp::core::utils::Base64Decode;
 using google::scp::cpio::MetricUtils;
 using google::scp::cpio::common::GcpUtils;
@@ -94,6 +101,29 @@ const set<google::cloud::StatusCode> kRetryStatusCodes = {
     google::cloud::StatusCode::kCancelled,
 };
 
+namespace {
+// Returns the granular wrapped key error code for a Cloud KMS decryption
+// failure, or nullopt if the failure does not have one.
+std::optional<google::scp::core::StatusCode> ToWrappedKeyErrorCode(
+    google::cloud::StatusCode status_code) noexcept {
+  switch (status_code) {
+    case google::cloud::StatusCode::kUnauthenticated:
+      return SC_GCP_KMS_CLIENT_PROVIDER_WIP_AUTH_FAILED;
+    // The KEK does not exist, or is disabled or destroyed.
+    case google::cloud::StatusCode::kNotFound:
+    case google::cloud::StatusCode::kFailedPrecondition:
+      return SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK;
+    case google::cloud::StatusCode::kPermissionDenied:
+      return SC_GCP_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
+    // The DEK is corrupted or was wrapped with a different KEK.
+    case google::cloud::StatusCode::kInvalidArgument:
+      return SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+    default:
+      return std::nullopt;
+  }
+}
+}  // namespace
+
 namespace google::scp::cpio::client_providers {
 ExecutionResult GcpKmsClientProvider::Init() noexcept {
   return gcp_kms_service_client_cache_->Init();
@@ -110,8 +140,10 @@ ExecutionResult GcpKmsClientProvider::Stop() noexcept {
 void GcpKmsClientProvider::Decrypt(
     AsyncContext<DecryptRequest, DecryptResponse>& decrypt_context) noexcept {
   if (decrypt_context.request->ciphertext().empty()) {
-    auto execution_result =
-        FailureExecutionResult(SC_GCP_KMS_CLIENT_PROVIDER_CIPHERTEXT_NOT_FOUND);
+    auto execution_result = FailureExecutionResult(
+        kms_client_options_->enable_granular_wrapped_key_error_codes
+            ? SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR
+            : SC_GCP_KMS_CLIENT_PROVIDER_CIPHERTEXT_NOT_FOUND);
     SCP_ERROR_CONTEXT(kGcpKmsClientProvider, decrypt_context, execution_result,
                       "Failed to get cipher text from decryption request.");
     decrypt_context.result = execution_result;
@@ -120,8 +152,10 @@ void GcpKmsClientProvider::Decrypt(
   }
 
   if (decrypt_context.request->key_resource_name().empty()) {
-    auto execution_result =
-        FailureExecutionResult(SC_GCP_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND);
+    auto execution_result = FailureExecutionResult(
+        kms_client_options_->enable_granular_wrapped_key_error_codes
+            ? SC_GCP_KMS_CLIENT_PROVIDER_INVALID_KEK
+            : SC_GCP_KMS_CLIENT_PROVIDER_KEY_ARN_NOT_FOUND);
     SCP_ERROR_CONTEXT(
         kGcpKmsClientProvider, decrypt_context, execution_result,
         "Failed to get Key resource name from decryption request.");
@@ -206,7 +240,9 @@ void GcpKmsClientProvider::AeadDecrypt(
       Base64Decode(decrypt_context.request->ciphertext());
   if (!decoded_ciphertext_or.Successful()) {
     auto execution_result = FailureExecutionResult(
-        SC_GCP_KMS_CLIENT_PROVIDER_BASE64_DECODING_FAILED);
+        kms_client_options_->enable_granular_wrapped_key_error_codes
+            ? SC_GCP_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR
+            : SC_GCP_KMS_CLIENT_PROVIDER_BASE64_DECODING_FAILED);
     SCP_ERROR_CONTEXT(kGcpKmsClientProvider, decrypt_context, execution_result,
                       "Failed to decode the ciphertext using base64.");
     decrypt_context.result = execution_result;
@@ -238,7 +274,13 @@ void GcpKmsClientProvider::AeadDecrypt(
     }
 
     ExecutionResult execution_result;
-    if (kms_client_options_->enable_new_gcp_error_code_converter) {
+    auto wrapped_key_error_code =
+        kms_client_options_->enable_granular_wrapped_key_error_codes
+            ? ToWrappedKeyErrorCode(status.code())
+            : std::nullopt;
+    if (wrapped_key_error_code.has_value()) {
+      execution_result = FailureExecutionResult(*wrapped_key_error_code);
+    } else if (kms_client_options_->enable_new_gcp_error_code_converter) {
       execution_result = GcpUtils::GcpErrorConverter(status);
     } else {
       execution_result =

@@ -18,6 +18,28 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
+    name = "utf8_utils",
+    srcs = ["utf8_utils.cc"],
+    hdrs = ["utf8_utils.h"],
+    deps = [
+        "//cc:cc_base_include_dir",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/strings",
+        "@icu//icu4c/source/common:headers",
+        "@icu//icu4c/source/common:platform",
+    ],
+)
+
+cc_test(
+    name = "utf8_utils_test",
+    srcs = ["utf8_utils_test.cc"],
+    deps = [
+        ":utf8_utils",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "plaintext_pii",
     srcs = [
         "pii_normalizer.cc",
@@ -29,6 +51,7 @@ cc_library(
         "pii_normalizer.h",
     ],
     deps = [
+        ":utf8_utils",
         "//cc:cc_base_include_dir",
         "//cc/core/utils/src:core_utils",
         "@com_google_absl//absl/base:no_destructor",
@@ -45,6 +68,7 @@ cc_test(
         ":plaintext_pii",
         "//cc/core/test/utils:utils_lib",
         "//cc/public/core/test/interface:execution_result_matchers",
+        "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
     ],
 )

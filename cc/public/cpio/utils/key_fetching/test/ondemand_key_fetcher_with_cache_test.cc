@@ -133,6 +133,18 @@ PrivateKey CreatePrivateKey1(nanoseconds key_create_ts) {
   *output_key_1.mutable_activation_time() = create_time;
   return output_key_1;
 }
+
+PrivateKey CreatePrivateKey2(nanoseconds key_create_ts) {
+  PrivateKey output_key_2;
+  *output_key_2.mutable_key_id() = kInputKeyId2;
+  *output_key_2.mutable_private_key() = kPrivateKey;
+  *output_key_2.mutable_key_set_name() = kKeyNamespace2;
+  *output_key_2.mutable_public_key() = kPublicKey;
+  auto create_time = TimeUtil::NanosecondsToTimestamp(key_create_ts.count());
+  *output_key_2.mutable_creation_time() = create_time;
+  *output_key_2.mutable_activation_time() = create_time;
+  return output_key_2;
+}
 }  // namespace
 
 MATCHER_P(EqualsProtoIgnoringTimeRange, expected_proto, "") {
@@ -563,6 +575,8 @@ TEST_F(OndemandKeyFetcherWithCacheTest,
       duration_cast<nanoseconds>((system_clock::now()).time_since_epoch());
   ListActiveEncryptionKeysResponse response;
   response.mutable_private_keys()->Add(CreatePrivateKey1(key_create_ts));
+  ListActiveEncryptionKeysResponse response2;
+  response2.mutable_private_keys()->Add(CreatePrivateKey2(key_create_ts));
   EXPECT_CALL(mock_key_client_,
               ListActiveEncryptionKeysSync(EqualsProtoIgnoringTimeRange(
                   CreateBaseActiveKeysRequest(kKeyNamespace1))))
@@ -570,7 +584,7 @@ TEST_F(OndemandKeyFetcherWithCacheTest,
   EXPECT_CALL(mock_key_client_,
               ListActiveEncryptionKeysSync(EqualsProtoIgnoringTimeRange(
                   CreateBaseActiveKeysRequest(kKeyNamespace2))))
-      .WillOnce(Return(ListActiveEncryptionKeysResponse()));
+      .WillOnce(Return(response2));
 
   EXPECT_SUCCESS(prefetching_key_fetcher_with_cache.Init());
   EXPECT_SUCCESS(prefetching_key_fetcher_with_cache.Run());
@@ -846,10 +860,12 @@ TEST_F(OndemandKeyFetcherWithCacheActiveTest,
                   CreateBaseActiveKeysRequest(kKeyNamespace1))))
       .WillOnce(Return(response1));
 
+  ListActiveEncryptionKeysResponse response2;
+  response2.mutable_private_keys()->Add(CreatePrivateKey2(key_create_ts));
   EXPECT_CALL(mock_key_client_,
               ListActiveEncryptionKeysSync(EqualsProtoIgnoringTimeRange(
                   CreateBaseActiveKeysRequest(kKeyNamespace2))))
-      .WillOnce(Return(ListActiveEncryptionKeysResponse()));
+      .WillOnce(Return(response2));
 
   EXPECT_SUCCESS(key_fetcher_with_cache_->Run());
 
@@ -1026,7 +1042,12 @@ TEST_F(OndemandKeyFetcherWithCacheActiveTest,
       1, KeyFetchingType::kPrefetch, kKeyNamespace2);
   ExpectOtelEncryptionKeyFetchingLatencyMetricPush(
       1, KeyFetchingType::kPrefetch, kKeyNamespace2);
-  ExpectOtelEncryptionKeyFetchingErrorMetricPush(0);  // No errors
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingType::kPrefetch, kKeyNamespace1,
+      KeyFetchingErrorType::kGenericError);
+  ExpectOtelEncryptionKeyFetchingErrorMetricPush(
+      1, KeyFetchingType::kPrefetch, kKeyNamespace2,
+      KeyFetchingErrorType::kGenericError);
 
   GetKeysetMetadataResponse keyset_metadata_response;
   keyset_metadata_response.set_active_key_count(1);
@@ -1177,10 +1198,12 @@ TEST_F(OndemandKeyFetcherWithCacheTest, PrefetchingWithOldAndNewSystem) {
 
   ListActiveEncryptionKeysRequest expected_request2 =
       CreateBaseActiveKeysRequest(kKeyNamespace2);
+  ListActiveEncryptionKeysResponse response2;
+  response2.mutable_private_keys()->Add(CreatePrivateKey2(key_create_ts));
   EXPECT_CALL(mock_key_client_,
               ListActiveEncryptionKeysSync(
                   EqualsProtoIgnoringTimeRange(expected_request2)))
-      .WillOnce(Return(ListActiveEncryptionKeysResponse()));
+      .WillOnce(Return(response2));
 
   EXPECT_SUCCESS(prefetching_key_fetcher_with_cache.Init());
   EXPECT_SUCCESS(prefetching_key_fetcher_with_cache.Run());
@@ -1443,14 +1466,18 @@ TEST_F(OndemandKeyFetcherWithCacheTest,
   absl::Notification notification;
   ListActiveEncryptionKeysRequest expected_request =
       CreateBaseActiveKeysRequest(kKeyNamespace1);
+  auto key_create_ts =
+      duration_cast<nanoseconds>((system_clock::now()).time_since_epoch());
+  ListActiveEncryptionKeysResponse response;
+  response.mutable_private_keys()->Add(CreatePrivateKey1(key_create_ts));
   EXPECT_CALL(mock_key_client_,
               ListActiveEncryptionKeysSync(
                   EqualsProtoIgnoringTimeRange(expected_request)))
-      .WillOnce([&notification](const auto&) {
+      .WillOnce([response, &notification](const auto&) {
         if (!notification.HasBeenNotified()) {
           notification.Notify();
         }
-        return ListActiveEncryptionKeysResponse();
+        return response;
       });
 
   EXPECT_SUCCESS(key_fetcher_with_auto_refresh.Init());

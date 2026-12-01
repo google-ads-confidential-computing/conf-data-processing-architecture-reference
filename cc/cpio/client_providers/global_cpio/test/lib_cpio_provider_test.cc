@@ -16,6 +16,8 @@
 #include <gtest/gtest.h>
 
 #include "core/async_executor/src/async_executor.h"
+#include "core/http2_client/src/http2_client.h"
+#include "core/http2_client/src/http2_client_v2.h"
 #include "core/interface/async_executor_interface.h"
 #include "cpio/client_providers/global_cpio/mock/mock_lib_cpio_provider_with_overrides.h"
 #include "public/core/interface/execution_result.h"
@@ -24,7 +26,9 @@
 
 using google::scp::core::AsyncExecutor;
 using google::scp::core::AsyncExecutorInterface;
+using google::scp::core::HttpClient;
 using google::scp::core::HttpClientInterface;
+using google::scp::core::HttpClientV2;
 using google::scp::cpio::MetricClientInterface;
 using google::scp::cpio::client_providers::AuthTokenProviderInterface;
 using google::scp::cpio::client_providers::InstanceClientProviderInterface;
@@ -86,6 +90,8 @@ TEST(LibCpioProviderTest, Http2ClientNotCreatedInInit) {
   shared_ptr<HttpClientInterface> http2_client;
   EXPECT_SUCCESS(lib_cpio_provider->GetHttpClient(http2_client));
   EXPECT_THAT(http2_client, NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClient*>(http2_client.get()), NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClientV2*>(http2_client.get()), IsNull());
   EXPECT_THAT(lib_cpio_provider->GetCpuAsyncExecutorMember(), NotNull());
 
   EXPECT_SUCCESS(lib_cpio_provider->Stop());
@@ -102,6 +108,26 @@ TEST(LibCpioProviderTest, Http2ClientCreationWorksWithCustomOptions) {
   shared_ptr<HttpClientInterface> http2_client;
   EXPECT_SUCCESS(lib_cpio_provider->GetHttpClient(http2_client));
   EXPECT_THAT(http2_client, NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClient*>(http2_client.get()), NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClientV2*>(http2_client.get()), IsNull());
+  EXPECT_THAT(lib_cpio_provider->GetCpuAsyncExecutorMember(), NotNull());
+
+  EXPECT_SUCCESS(lib_cpio_provider->Stop());
+}
+
+TEST(LibCpioProviderTest, Http2ClientV2CreatedWhenConnectionFixEnabled) {
+  auto cpio_options = make_shared<CpioOptions>();
+  cpio_options->enable_http2_client_connection_fix = true;
+  auto lib_cpio_provider =
+      make_unique<MockLibCpioProviderWithOverrides>(cpio_options);
+  EXPECT_SUCCESS(lib_cpio_provider->Init());
+  EXPECT_SUCCESS(lib_cpio_provider->Run());
+
+  shared_ptr<HttpClientInterface> http2_client;
+  EXPECT_SUCCESS(lib_cpio_provider->GetHttpClient(http2_client));
+  EXPECT_THAT(http2_client, NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClientV2*>(http2_client.get()), NotNull());
+  EXPECT_THAT(dynamic_cast<HttpClient*>(http2_client.get()), IsNull());
   EXPECT_THAT(lib_cpio_provider->GetCpuAsyncExecutorMember(), NotNull());
 
   EXPECT_SUCCESS(lib_cpio_provider->Stop());

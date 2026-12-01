@@ -18,18 +18,22 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/base/no_destructor.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
 #include "public/core/interface/execution_result.h"
 #include "public/cpio/utils/data_normalization/plaintext_pii/canonical_countries.h"
 #include "public/cpio/utils/data_normalization/plaintext_pii/error_codes.h"
 #include "public/cpio/utils/data_normalization/plaintext_pii/phone_country_codes.h"
+#include "public/cpio/utils/data_normalization/plaintext_pii/utf8_utils.h"
 
 namespace google::scp::cpio {
 namespace {
@@ -51,6 +55,97 @@ constexpr const char* kNameTitlesToStrip[] = {"mr.", "mrs.", "ms.", "dr."};
 
 const auto& phone_country_code_map = GetPhoneCountryCodesMap();
 const auto& canonical_country_code_map = GetCanonicalCountriesMap();
+
+void StripCommonNamePrefix(std::string& normalized_name) {
+  for (const auto& title : kNameTitlesToStrip) {
+    std::string title_space = absl::StrCat(title, " ");
+    if (absl::StartsWith(normalized_name, title_space)) {
+      normalized_name = absl::StripPrefix(normalized_name, title_space);
+      break;
+    }
+  }
+}
+
+void RemoveNumbersAndSymbolsFromName(std::string& normalized_name) {
+  // Replicate Tagging's REGEX_NUMBER_OR_SYMBOL replacement (also whitespace),
+  // excluding '-' which is a valid character in hyphenated names.
+  // /[0-9`~!@#$%^&*()_+=:;<>,.?|/\\[\]]/g
+  static const absl::NoDestructor<absl::flat_hash_set<char>> kCharsToRemoveSet(
+      {' ', '0', '1', '2', '3', '4', '5', '6', '7', '8',  '9', '`', '~',
+       '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',  '_', '+', '=',
+       ':', ';', '<', '>', ',', '.', '?', '|', '/', '\\', '[', ']'});
+  std::string filtered_name;
+  filtered_name.reserve(normalized_name.size());
+  for (char c : normalized_name) {
+    if (!kCharsToRemoveSet->contains(c)) {
+      filtered_name += c;
+    }
+  }
+  normalized_name = std::move(filtered_name);
+}
+
+std::string RemoveNumbersAndSymbolsFromStreetName(absl::string_view input) {
+  // Exact 38 single-byte ASCII characters in Tagging's client-side Web
+  // REGEX_NUMBER_OR_SYMBOL = /[0-9`~!@#$%^&*()_\-+=:;<>,.?|/\\[\]]/g
+  // (10 digits + 28 ASCII symbols).
+  static const absl::NoDestructor<absl::flat_hash_set<char>> kCharsToRemoveSet(
+      {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',  '`', '~', '!',
+       '@', '#', '$', '%', '^', '&', '*', '(', ')', '_',  '-', '+', '=',
+       ':', ';', '<', '>', ',', '.', '?', '|', '/', '\\', '[', ']'});
+  std::string filtered;
+  filtered.reserve(input.size());
+  for (char c : input) {
+    if (!kCharsToRemoveSet->contains(c)) {
+      filtered += c;
+    }
+  }
+  return filtered;
+}
+
+std::string NormalizeNameLegacy(absl::string_view name,
+                                const NormalizeNameOptions& options) {
+  std::string normalized_name = absl::AsciiStrToLower(name);
+  if (options.should_strip_common_prefixes) {
+    StripCommonNamePrefix(normalized_name);
+  }
+  if (options.remove_numbers_and_special_chars) {
+    RemoveNumbersAndSymbolsFromName(normalized_name);
+  }
+  return std::string(absl::StripAsciiWhitespace(normalized_name));
+}
+
+// Performs Unicode name lowercasing via ICU4C:
+// 1. UTF-8 validation (falling back to legacy ASCII normalization on invalid
+//    UTF-8).
+// 2. Outer Unicode White_Space + BOM (U+FEFF) trimming.
+// 3. Root-locale Unicode default lowercasing via ICU CaseMap::utf8ToLower.
+// 4. Optional leading honorific prefix stripping.
+// 5. Optional digit/special-character stripping (preserving '-').
+// 6. Outer Unicode whitespace re-trimming, falling back to the original input
+//    if normalization produces an empty string.
+std::string NormalizeNameUnicode(absl::string_view name,
+                                 const NormalizeNameOptions& options) {
+  if (!IsValidUtf8(name)) {
+    return NormalizeNameLegacy(name, options);
+  }
+
+  absl::string_view trimmed = TrimUnicodeWhitespace(name);
+  std::string normalized_name = Utf8ToLower(trimmed);
+
+  if (options.should_strip_common_prefixes) {
+    StripCommonNamePrefix(normalized_name);
+  }
+
+  if (options.remove_numbers_and_special_chars) {
+    RemoveNumbersAndSymbolsFromName(normalized_name);
+  }
+
+  absl::string_view final_name = TrimUnicodeWhitespace(normalized_name);
+  if (final_name.empty()) {
+    return std::string(name);
+  }
+  return std::string(final_name);
+}
 
 }  // namespace
 
@@ -129,36 +224,22 @@ ExecutionResultOr<std::string> NormalizePhoneNumber(
 }
 
 ExecutionResultOr<std::string> NormalizeName(
+    const std::string& name, const NormalizeNameOptions& options) {
+  if (options.enable_unicode_lower_casing) {
+    return NormalizeNameUnicode(name, options);
+  }
+  return NormalizeNameLegacy(name, options);
+}
+
+ExecutionResultOr<std::string> NormalizeName(
     const std::string& name, bool should_strip_common_prefixes,
     bool remove_numbers_and_special_chars) {
-  std::string normalized_name = absl::AsciiStrToLower(name);
-  if (should_strip_common_prefixes) {
-    for (const auto& title : kNameTitlesToStrip) {
-      std::string title_space = absl::StrCat(title, " ");
-      if (absl::StartsWith(normalized_name, title_space)) {
-        normalized_name = absl::StripPrefix(normalized_name, title_space);
-        break;
-      }
-    }
-  }
-  if (remove_numbers_and_special_chars) {
-    // Replicate Tagging's REGEX_NUMBER_OR_SYMBOL replacement (also whitespace)
-    // /[0-9`~!@#$%^&*()_\-+=:;<>,.?|/\\[\]]/g
-    static const absl::NoDestructor<absl::flat_hash_set<char>>
-        kCharsToRemoveSet({' ', '0', '1', '2', '3', '4', '5',  '6', '7', '8',
-                           '9', '`', '~', '!', '@', '#', '$',  '%', '^', '&',
-                           '*', '(', ')', '_', '-', '+', '=',  ':', ';', '<',
-                           '>', ',', '.', '?', '|', '/', '\\', '[', ']'});
-    std::string filtered_name;
-    for (char c : normalized_name) {
-      if (!kCharsToRemoveSet->contains(c)) {
-        filtered_name += c;
-      }
-    }
-    normalized_name = filtered_name;
-  }
-  normalized_name = absl::StripAsciiWhitespace(normalized_name);
-  return normalized_name;
+  return NormalizeName(
+      name,
+      NormalizeNameOptions{
+          .should_strip_common_prefixes = should_strip_common_prefixes,
+          .remove_numbers_and_special_chars = remove_numbers_and_special_chars,
+      });
 }
 
 std::string NormalizeCountryCode(const std::string& country) {
@@ -210,6 +291,23 @@ ExecutionResultOr<std::string> NormalizeZipCode(
   }
 
   return result;
+}
+
+std::string NormalizeStreetAddress(const std::string& street_address) {
+  // Step 1: Strip digits and ASCII symbols before lowercasing. Although
+  // lowercasing before stripping is more linguistically correct (as
+  // NormalizeNameUnicode does), this ordering intentionally matches
+  // client-side Web Tagging logic (e.g., Greek Final_Sigma on "ΟΔΟΣ-Α" ->
+  // "ΟΔΟΣΑ" -> "οδοσα") so that the normalized street address matches the
+  // tagging side to minimize the SID diff for address PII.
+  std::string filtered = RemoveNumbersAndSymbolsFromStreetName(street_address);
+  if (!IsValidUtf8(filtered)) {
+    return absl::AsciiStrToLower(absl::StripAsciiWhitespace(filtered));
+  }
+  // Step 2 & 3: Trim outer Unicode whitespace/BOM, then Unicode-lowercase
+  // (matching NormalizeNameUnicode order).
+  absl::string_view trimmed = TrimUnicodeWhitespace(filtered);
+  return Utf8ToLower(trimmed);
 }
 
 }  // namespace google::scp::cpio

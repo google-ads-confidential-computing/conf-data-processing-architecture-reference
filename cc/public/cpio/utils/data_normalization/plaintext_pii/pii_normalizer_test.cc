@@ -19,6 +19,9 @@
 #include <optional>
 #include <string>
 
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "core/test/utils/scp_test_base.h"
 #include "public/core/test/interface/execution_result_matchers.h"
 #include "public/cpio/utils/data_normalization/plaintext_pii/error_codes.h"
@@ -38,6 +41,12 @@ using google::scp::core::test::ResultIs;
 using google::scp::core::test::ScpTestBase;
 
 class PiiNormalizerTest : public ScpTestBase {};
+
+// Pointers reference compile-time string literals in test tables.
+struct NormalizeStreetAddressTestCase {
+  const char* input;
+  const char* expected;
+};
 
 TEST_F(PiiNormalizerTest, NormalizeEmailSuccess) {
   auto result = NormalizeEmail("TEST@gmail.com");
@@ -170,12 +179,317 @@ TEST_F(PiiNormalizerTest, NormalizeNameLettersOnlySuccess) {
                          /*should_strip_common_prefixes=*/true,
                          /*remove_numbers_and_special_chars=*/true);
   EXPECT_EQ(result.value(), "johndoe");
+
+  // Hyphen '-' is preserved for hyphenated names.
+  result = NormalizeName("Mr. Jean-Pierre 123!",
+                         /*should_strip_common_prefixes=*/true,
+                         /*remove_numbers_and_special_chars=*/true);
+  EXPECT_EQ(result.value(), "jean-pierre");
 }
 
 TEST_F(PiiNormalizerTest, NormalizeNameStripPrefixDisabled) {
   auto result =
       NormalizeName("Mr. Test User", /*should_strip_common_prefixes=*/false);
   EXPECT_EQ(result.value(), "mr. test user");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeEnabledByDefault) {
+  // Default options and positional overload apply Unicode lowercasing.
+  auto result =
+      NormalizeName("Mr. MÜLLER", /*should_strip_common_prefixes=*/true);
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "müller");
+
+  result = NormalizeName("Élodie");
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "élodie");
+
+  result = NormalizeName("ΓΙΩΡΓΟΣ");
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "γιωργος");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeDisabled) {
+  auto result =
+      NormalizeName("Mr. MÜLLER", {.should_strip_common_prefixes = true,
+                                   .enable_unicode_lower_casing = false});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "mÜller");
+
+  result = NormalizeName("Élodie", {.enable_unicode_lower_casing = false});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "Élodie");
+
+  result = NormalizeName("ΓΙΩΡΓΟΣ", {.enable_unicode_lower_casing = false});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "ΓΙΩΡΓΟΣ");
+
+  // Hyphen '-' is preserved on the legacy path too.
+  result = NormalizeName("Mr. Jean-Pierre 123!",
+                         {.should_strip_common_prefixes = true,
+                          .remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = false});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "jean-pierre");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeAsciiFastPath) {
+  auto result =
+      NormalizeName("  Mr. John DOE  ", {.should_strip_common_prefixes = true,
+                                         .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "john doe");
+
+  result = NormalizeName("  John DOE  ", {.enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "john doe");
+
+  result = NormalizeName("  Mr. John-DOE 123!  ",
+                         {.should_strip_common_prefixes = true,
+                          .remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "john-doe");
+
+  result = NormalizeName("  John DOE 123!  ",
+                         {.remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "johndoe");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeLowercasingGreekFinalSigma) {
+  // ICU CaseMap::utf8ToLower applies Unicode Final_Sigma context rules.
+  EXPECT_EQ(
+      NormalizeName("ΓΙΩΡΓΟΣ", {.enable_unicode_lower_casing = true}).value(),
+      "γιωργος");
+  EXPECT_EQ(
+      NormalizeName("ΜΆΡΙΟΣ", {.enable_unicode_lower_casing = true}).value(),
+      "μάριος");
+  EXPECT_EQ(
+      NormalizeName("Γιώργος", {.enable_unicode_lower_casing = true}).value(),
+      "γιώργος");
+  EXPECT_EQ(
+      NormalizeName("ΣΠΥΡΟΣ", {.enable_unicode_lower_casing = true}).value(),
+      "σπυρος");
+  EXPECT_EQ(NormalizeName("ΠΑΠΑΔΟΠΟΥΛΟΣ", {.enable_unicode_lower_casing = true})
+                .value(),
+            "παπαδοπουλος");
+  EXPECT_EQ(NormalizeName("ΜΥΛΩΝΑΣ-ΠΑΠΑΔΟΠΟΥΛΟΣ",
+                          {.enable_unicode_lower_casing = true})
+                .value(),
+            "μυλωνας-παπαδοπουλος");
+  EXPECT_EQ(NormalizeName("ΓΙΩΡΓΟΣ ΠΑΠΑΔΟΠΟΥΛΟΣ",
+                          {.enable_unicode_lower_casing = true})
+                .value(),
+            "γιωργος παπαδοπουλος");
+  EXPECT_EQ(NormalizeName("Σ", {.enable_unicode_lower_casing = true}).value(),
+            "σ");
+  EXPECT_EQ(NormalizeName("ΑΣΣ", {.enable_unicode_lower_casing = true}).value(),
+            "ασς");
+  EXPECT_EQ(NormalizeName("Ο'Σ", {.enable_unicode_lower_casing = true}).value(),
+            "ο'ς");
+  // Final sigma is evaluated before '.' and digits are stripped when
+  // remove_numbers_and_special_chars is enabled.
+  EXPECT_EQ(
+      NormalizeName("ΓΙΩΡΓΟΣ.", {.enable_unicode_lower_casing = true}).value(),
+      "γιωργος.");
+  EXPECT_EQ(NormalizeName("ΓΙΩΡΓΟΣ.", {.remove_numbers_and_special_chars = true,
+                                       .enable_unicode_lower_casing = true})
+                .value(),
+            "γιωργος");
+  EXPECT_EQ(
+      NormalizeName("123Σ", {.enable_unicode_lower_casing = true}).value(),
+      "123σ");
+  EXPECT_EQ(NormalizeName("123Σ", {.remove_numbers_and_special_chars = true,
+                                   .enable_unicode_lower_casing = true})
+                .value(),
+            "σ");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeLowercasingInternationalScripts) {
+  // Cyrillic.
+  EXPECT_EQ(
+      NormalizeName("ИВАНОВ", {.enable_unicode_lower_casing = true}).value(),
+      "иванов");
+  EXPECT_EQ(
+      NormalizeName("Ольга", {.enable_unicode_lower_casing = true}).value(),
+      "ольга");
+
+  // Latin diacritics, Vietnamese, and German sharp S (preserved as ß, not
+  // case-folded to ss in Phase 1).
+  EXPECT_EQ(
+      NormalizeName("Émilie", {.enable_unicode_lower_casing = true}).value(),
+      "émilie");
+  EXPECT_EQ(
+      NormalizeName("Élodie", {.enable_unicode_lower_casing = true}).value(),
+      "élodie");
+  EXPECT_EQ(
+      NormalizeName("MÜLLER", {.enable_unicode_lower_casing = true}).value(),
+      "müller");
+  EXPECT_EQ(
+      NormalizeName("ÉRIC", {.enable_unicode_lower_casing = true}).value(),
+      "éric");
+  EXPECT_EQ(
+      NormalizeName("ŁUKASZ", {.enable_unicode_lower_casing = true}).value(),
+      "łukasz");
+  EXPECT_EQ(
+      NormalizeName("JOSÉ", {.enable_unicode_lower_casing = true}).value(),
+      "josé");
+  EXPECT_EQ(NormalizeName("Đạt", {.enable_unicode_lower_casing = true}).value(),
+            "đạt");
+  EXPECT_EQ(
+      NormalizeName("GROẞ", {.enable_unicode_lower_casing = true}).value(),
+      "groß");
+  EXPECT_EQ(
+      NormalizeName("Groß", {.enable_unicode_lower_casing = true}).value(),
+      "groß");
+
+  // Turkish dotted capital I (U+0130) follows ICU default root-locale
+  // lowercasing (i + U+0307) in Phase 1.
+  EXPECT_EQ(
+      NormalizeName("İBRAHİM", {.enable_unicode_lower_casing = true}).value(),
+      "i\u0307brahi\u0307m");
+  EXPECT_EQ(
+      NormalizeName("Rİchard", {.enable_unicode_lower_casing = true}).value(),
+      "ri\u0307chard");
+
+  // CJK unchanged, internal space preserved.
+  EXPECT_EQ(
+      NormalizeName("柳井", {.enable_unicode_lower_casing = true}).value(),
+      "柳井");
+  EXPECT_EQ(
+      NormalizeName("　田中 太郎　", {.enable_unicode_lower_casing = true})
+          .value(),
+      "田中 太郎");
+
+  // Decomposed combining marks are lowercased without NFKC composition in
+  // Phase 1.
+  EXPECT_EQ(NormalizeName("E\u0301lodie", {.enable_unicode_lower_casing = true})
+                .value(),
+            "e\u0301lodie");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeOuterWhitespaceAndBomTrimming) {
+  // Leading and trailing Unicode White_Space characters (ideographic space,
+  // NBSP, Ogham space, line/paragraph separators) and BOM (U+FEFF) are trimmed.
+  EXPECT_EQ(
+      NormalizeName("\uFEFF\u3000\u00A0\u1680Élodie\u2028\u2029\u3000\uFEFF",
+                    {.enable_unicode_lower_casing = true})
+          .value(),
+      "élodie");
+  EXPECT_EQ(NormalizeName("\u3000Mr. MÜLLER\u00A0",
+                          {.should_strip_common_prefixes = true,
+                           .enable_unicode_lower_casing = true})
+                .value(),
+            "müller");
+  EXPECT_EQ(
+      NormalizeName("Mr. \u1680Élodie", {.should_strip_common_prefixes = true,
+                                         .enable_unicode_lower_casing = true})
+          .value(),
+      "élodie");
+  // Internal NBSP is preserved verbatim when remove_numbers_and_special_chars
+  // is false (NFKC is not applied in Phase 1).
+  EXPECT_EQ(
+      NormalizeName("Jean\u00A0Luc", {.enable_unicode_lower_casing = true})
+          .value(),
+      "jean\u00A0luc");
+}
+
+TEST_F(PiiNormalizerTest,
+       NormalizeNameUnicodePreservesDigitsAndPunctuationWhenDisabled) {
+  // Without remove_numbers_and_special_chars, digits, punctuation, hyphens,
+  // and apostrophes (straight and curly) are preserved.
+  EXPECT_EQ(
+      NormalizeName("O\u2019Connor", {.enable_unicode_lower_casing = true})
+          .value(),
+      "o\u2019connor");
+  EXPECT_EQ(
+      NormalizeName("John 2", {.enable_unicode_lower_casing = true}).value(),
+      "john 2");
+  EXPECT_EQ(NormalizeName("  Mr. Jean-Pierre! ",
+                          {.should_strip_common_prefixes = true,
+                           .enable_unicode_lower_casing = true})
+                .value(),
+            "jean-pierre!");
+  EXPECT_EQ(
+      NormalizeName("Dr. Jean-Pierre", {.should_strip_common_prefixes = false,
+                                        .enable_unicode_lower_casing = true})
+          .value(),
+      "dr. jean-pierre");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeWithPrefixAndCharRemoval) {
+  auto result =
+      NormalizeName("Mr. MÜLLER", {.should_strip_common_prefixes = true,
+                                   .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "müller");
+
+  result = NormalizeName("DR. ΓΙΩΡΓΟΣ", {.should_strip_common_prefixes = true,
+                                         .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "γιωργος");
+
+  result = NormalizeName("Éric 123!", {.remove_numbers_and_special_chars = true,
+                                       .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "éric");
+
+  result = NormalizeName("Mr. ΓΙΩΡΓΟΣ 42!",
+                         {.should_strip_common_prefixes = true,
+                          .remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "γιωργος");
+
+  // With remove_numbers_and_special_chars=true, spaces, digits, and special
+  // characters are removed while '-' and apostrophes are preserved.
+  result = NormalizeName("  Dr. Jean-Pierre (Jr.) 3 ",
+                         {.should_strip_common_prefixes = true,
+                          .remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "jean-pierrejr");
+
+  result = NormalizeName("Jean-Pierre O'Connor 123!",
+                         {.remove_numbers_and_special_chars = true,
+                          .enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "jean-pierreo'connor");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeEmptyResultFallsBackToOriginal) {
+  EXPECT_EQ(NormalizeName("", {.enable_unicode_lower_casing = true}).value(),
+            "");
+  EXPECT_EQ(NormalizeName("\uFEFF\u00A0\u3000\u1680\u2028",
+                          {.enable_unicode_lower_casing = true})
+                .value(),
+            "\uFEFF\u00A0\u3000\u1680\u2028");
+  EXPECT_EQ(NormalizeName("123!", {.remove_numbers_and_special_chars = true,
+                                   .enable_unicode_lower_casing = true})
+                .value(),
+            "123!");
+  EXPECT_EQ(NormalizeName("Mr. 123!", {.should_strip_common_prefixes = true,
+                                       .remove_numbers_and_special_chars = true,
+                                       .enable_unicode_lower_casing = true})
+                .value(),
+            "Mr. 123!");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeNameUnicodeInvalidUtf8FallsBackToLegacy) {
+  // Invalid UTF-8 bytes do not fail normalization; falls back to legacy ASCII
+  // lowercasing and ASCII whitespace trimming.
+  auto result = NormalizeName("  \xFF\xFE John \x80 MÜLLER  ",
+                              {.enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "\xFF\xFE john \x80 mÜller");
+
+  // Truncated multi-byte UTF-8 sequence falls back gracefully.
+  result =
+      NormalizeName("  \xC3 John  ", {.enable_unicode_lower_casing = true});
+  EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
+  EXPECT_EQ(result.value(), "\xC3 john");
 }
 
 TEST_F(PiiNormalizerTest, NormalizeCountryCodeSuccess) {
@@ -503,6 +817,107 @@ TEST_F(PiiNormalizerTest, NormalizeZipCodeUSZeroPadding) {
   result = NormalizeZipCode("2345", {.country_code = "US"});
   EXPECT_THAT(result, ResultIs(SuccessExecutionResult()));
   EXPECT_EQ(result.value(), "2345");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressStandardAndSpacing) {
+  static constexpr NormalizeStreetAddressTestCase kCases[] = {
+      {"123 Main St.", "main st"},
+      {"12-A Elm St", "a elm st"},
+      {"Apt #4, Main", "apt  main"},
+      {"  1600 Amphitheatre Pkwy  ", "amphitheatre pkwy"},
+      {"\t42 Wallaby Way\r\n", "wallaby way"},
+  };
+  for (const NormalizeStreetAddressTestCase& test_case : kCases) {
+    EXPECT_EQ(NormalizeStreetAddress(test_case.input), test_case.expected)
+        << "input: \"" << test_case.input << "\"";
+  }
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressPreservedClientWebChars) {
+  EXPECT_EQ(NormalizeStreetAddress("123 O'Connor \"A\" {B} Way"),
+            "o'connor \"a\" {b} way");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressUnicodeAndFinalSigmaOrder) {
+  static constexpr NormalizeStreetAddressTestCase kCases[] = {
+      {"\u3000 10 Haupt-Straße \u00A0", "hauptstraße"},
+      {"12 ΟΔΟΣ ΠΑΤΗΣΙΩΝ", "οδος πατησιων"},
+      // Stripping '-' BEFORE lowercasing keeps the sigma medial ('σ') rather
+      // than final ('ς'), matching client-side Web Tagging step order.
+      {"ΟΔΟΣ-Α", "οδοσα"},
+      {"\uFEFF\u3000\u00A0\u1680 99 Rue d'Été \u2028\u2029\uFEFF", "rue d'été"},
+      {"100 GROẞE STR.", "große str"},
+      {"12 ИВАНОВСКАЯ УЛ.", "ивановская ул"},
+      {"1-2-3 東京都 渋谷区", "東京都 渋谷区"},
+      {"O\u2019Connor\u00A0Way", "o\u2019connor\u00A0way"},
+  };
+  for (const NormalizeStreetAddressTestCase& test_case : kCases) {
+    EXPECT_EQ(NormalizeStreetAddress(test_case.input), test_case.expected)
+        << "input: \"" << test_case.input << "\"";
+  }
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressInvalidUtf8Fallback) {
+  // Invalid UTF-8 still strips REGEX_NUMBER_OR_SYMBOL, ASCII-lowercases, and
+  // trims outer ASCII whitespace while preserving invalid bytes verbatim.
+  EXPECT_EQ(NormalizeStreetAddress("  123 \xFF\xFE Main-St. \x80  "),
+            "\xFF\xFE mainst \x80");
+  EXPECT_EQ(NormalizeStreetAddress(" 42 \xC3 Main St. "), "\xC3 main st");
+  // Non-ASCII UTF-8 letters are not Unicode-lowercased on the invalid-UTF-8
+  // fallback path, while internal spaces remain preserved.
+  EXPECT_EQ(NormalizeStreetAddress("  \xFF 10 MÜLLER-Str.  "),
+            "\xFF  mÜllerstr");
+  // Outer Unicode whitespace is preserved verbatim on the invalid-UTF-8
+  // ASCII-only fallback path.
+  EXPECT_EQ(NormalizeStreetAddress("\u00A0 \xFF Main \u3000"),
+            "\u00A0 \xFF main \u3000");
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressEmptyAndDigitsOrSymbolsOnly) {
+  static constexpr const char* kEmptyInputs[] = {
+      "",
+      "12345",
+      "---",
+      "  42  ",
+      "\uFEFF\u3000 123-45 \u00A0",
+      "0123456789`~!@#$%^&*()_-+=:;<>,.?|/\\[]",
+  };
+  for (const char* input : kEmptyInputs) {
+    EXPECT_EQ(NormalizeStreetAddress(input), "")
+        << "input: \"" << input << "\"";
+  }
+}
+
+TEST_F(PiiNormalizerTest, NormalizeStreetAddressExactCharacterSet) {
+  // Exact 38 ASCII characters in REGEX_NUMBER_OR_SYMBOL (10 digits + 28
+  // symbols) must be stripped; all other printable ASCII characters are
+  // preserved (with letters lowercased).
+  constexpr absl::string_view kStrippedChars =
+      "0123456789`~!@#$%^&*()_-+=:;<>,.?|/\\[]";
+  ASSERT_EQ(kStrippedChars.size(), 38);
+  for (int code = 0x20; code <= 0x7E; ++code) {
+    char c = static_cast<char>(code);
+    std::string input = absl::StrCat("a", absl::string_view(&c, 1), "b");
+    if (kStrippedChars.find(c) != absl::string_view::npos) {
+      EXPECT_EQ(NormalizeStreetAddress(input), "ab")
+          << "expected char '" << c << "' (byte " << code << ") to be stripped";
+    } else {
+      char expected_mid = absl::ascii_tolower(static_cast<unsigned char>(c));
+      std::string expected =
+          absl::StrCat("a", absl::string_view(&expected_mid, 1), "b");
+      EXPECT_EQ(NormalizeStreetAddress(input), expected)
+          << "expected char '" << c << "' (byte " << code
+          << ") to be preserved";
+    }
+  }
+
+  // Explicitly verify internal space and client-side Web preserved symbols.
+  constexpr absl::string_view kPreservedChars = " '\"{}";
+  for (char c : kPreservedChars) {
+    std::string input = absl::StrCat("a", absl::string_view(&c, 1), "b");
+    EXPECT_EQ(NormalizeStreetAddress(input), input)
+        << "expected char '" << c << "' to be preserved";
+  }
 }
 
 }  // namespace

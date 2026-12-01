@@ -33,12 +33,19 @@
 #include "core/common/uuid/src/uuid.h"
 #include "cpio/common/src/aws/error_codes.h"
 
+#include "nontee_error_codes.h"
+
 using Aws::Client::AWSError;
 using Aws::KMS::KMSErrors;
 using google::scp::core::ExecutionResult;
 using google::scp::core::FailureExecutionResult;
 using google::scp::core::common::kZeroUuid;
 
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+using google::scp::core::errors::SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK;
+using google::scp::core::errors::
+    SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
 using google::scp::core::errors::SC_AWS_INTERNAL_SERVICE_ERROR;
 using google::scp::core::errors::SC_AWS_INVALID_CREDENTIALS;
 using google::scp::core::errors::SC_AWS_INVALID_REQUEST;
@@ -85,6 +92,38 @@ core::ExecutionResult AwsKmsClientUtils::ConvertKmsError(
       failure = FailureExecutionResult(SC_AWS_INTERNAL_SERVICE_ERROR);
   }
 
+  SCP_ERROR(kAwsKmsErrorConverter, kZeroUuid, failure,
+            "AWS cloud service error: code is %d, exception name is '%s', and "
+            "error message is '%s'.",
+            error.GetErrorType(), error.GetExceptionName().c_str(),
+            error.GetMessage().c_str());
+  return failure;
+}
+
+core::ExecutionResult AwsKmsClientUtils::ConvertWrappedKeyKmsError(
+    const AWSError<KMSErrors>& error) noexcept {
+  core::StatusCode status_code;
+  switch (error.GetErrorType()) {
+    case KMSErrors::ACCESS_DENIED:
+      status_code = SC_AWS_KMS_CLIENT_PROVIDER_KEK_PERMISSION_DENIED;
+      break;
+    // The KEK does not exist, is disabled, or is pending deletion.
+    case KMSErrors::NOT_FOUND:
+    case KMSErrors::DISABLED:
+    case KMSErrors::K_M_S_INVALID_STATE:
+    case KMSErrors::INVALID_ARN:
+      status_code = SC_AWS_KMS_CLIENT_PROVIDER_INVALID_KEK;
+      break;
+    // The DEK is corrupted or was wrapped with a different KEK.
+    case KMSErrors::INCORRECT_KEY:
+    case KMSErrors::INVALID_CIPHERTEXT:
+      status_code = SC_AWS_KMS_CLIENT_PROVIDER_DEK_DECRYPTION_ERROR;
+      break;
+    default:
+      return ConvertKmsError(error);
+  }
+
+  auto failure = FailureExecutionResult(status_code);
   SCP_ERROR(kAwsKmsErrorConverter, kZeroUuid, failure,
             "AWS cloud service error: code is %d, exception name is '%s', and "
             "error message is '%s'.",

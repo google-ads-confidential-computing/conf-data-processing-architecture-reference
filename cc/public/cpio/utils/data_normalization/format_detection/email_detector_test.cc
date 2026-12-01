@@ -103,5 +103,14 @@ INSTANTIATE_TEST_SUITE_P(
         EmailTestParam{"user@gmail.c", UserDataFormat::kUnknown},
         EmailTestParam{"@gmail.com", UserDataFormat::kUnknown},
         EmailTestParam{"user@", UserDataFormat::kUnknown}));
+
+TEST(EmailDetectorPaddedWebsafeBase64Test, DetectsPaddedWebsafeBase64AsHashed) {
+  EmailDetector detector;
+  const std::string kPaddedWebsafeHash = std::string(42, 'A') + "-=";
+
+  EXPECT_EQ(detector.Detect(kPaddedWebsafeHash), UserDataFormat::kHashed);
+  EXPECT_EQ(detector.DetectStrict(kPaddedWebsafeHash), UserDataFormat::kHashed);
+}
+
 }  // namespace
 }  // namespace google::scp::cpio::test
